@@ -1,0 +1,18 @@
+# Workflow actions are pinned to commit SHAs so a moved tag can't change what
+# runs. This keeps those pins current: minor and patch bumps in one PR a week,
+# each major in its own PR, and only for releases at least a week old, so a
+# hijacked release has time to be caught before it is proposed here. The `ci`
+# label runs CI on each PR, in the same read-only sandbox as any other.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    labels: [dependencies, ci]
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]

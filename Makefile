@@ -122,7 +122,11 @@ release-notes:
 	  -model $(RELEASE_NOTES_MODEL) \
 	  -out $(RELEASE_NOTES) $(ARGS)
 
+# goreleaser releases the commit checked out here, and a tag can sit on any
+# commit, such as a branch's pre-squash commit, so release only what landed on main.
 release:
+	@git fetch -q origin main && git merge-base --is-ancestor HEAD origin/main || { \
+	  echo "make release: HEAD $$(git rev-parse --short HEAD) is not on origin/main; tag the commit as it landed there" >&2; exit 1; }
 	@tc="$$(./scripts/release-toolchain.sh $(GO_MINOR))" || exit 1; \
 	echo ">> building with $$tc"; \
 	if [ -f .env.release ]; then set -a; . ./.env.release; set +a; echo ">> loaded .env.release (repo-local release env)"; fi; \

@@ -1,0 +1,30 @@
+# The `main` ruleset requires a code owner's approval for a change to these
+# paths; an admin can still merge past it. Each one either runs during CI or a
+# release, ships to every user who installs zs-proxy, or instructs the coding
+# agents that work in this repo. Everything else needs only the ruleset's
+# ordinary approval.
+
+# Runs in CI and at release, or decides what a release contains and how it is
+# signed.
+/.github/                       @pbennett
+/Makefile                       @pbennett
+/.goreleaser.yaml               @pbennett
+/scripts/                       @pbennett
+/build/                         @pbennett
+/go.mod                         @pbennett
+/go.sum                         @pbennett
+
+# The network presets and config defaults a payer's funds follow, and the
+# example config users copy.
+/internal/build/build.go        @pbennett
+/internal/config/config.go      @pbennett
+/config.example.yaml            @pbennett
+
+# Agent instructions, which a coding agent follows as written, and the rules
+# and reporting route this repo publishes.
+AGENTS.md                       @pbennett
+CLAUDE.md                       @pbennett
+.claude/                        @pbennett
+.mcp.json                       @pbennett
+/CONTRIBUTING.md                @pbennett
+/SECURITY.md                    @pbennett

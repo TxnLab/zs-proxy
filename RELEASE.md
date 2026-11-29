@@ -37,6 +37,9 @@ make release-notes                              # draft RELEASE_NOTES.md with a 
 make release                                     # builds, signs, publishes to txnlab/zs-proxy, then notarizes
 ```
 
+Tag the commit as it landed on `origin/main`: a squash merge gives it a new SHA, so the
+branch's commit is not it, and `make release` refuses a checkout that isn't on `main`.
+
 (`make release` injects `GITHUB_TOKEN` from `gh auth token` and runs `make notarize`
 itself. The release goes public immediately; notarization lands a few minutes later
 and back-fills via Gatekeeper's online check — the binaries are unstapled — so a
