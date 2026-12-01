@@ -27,7 +27,7 @@ import (
 func TestLoad_TEEMeasurementAllowlists(t *testing.T) {
 	const (
 		compose = "6e6f3898b6c20ee50c12713a80453da2c992de95e857d64791b909037f157485"
-		osImage = "bd369a8c2f9edb2b52dad48ac8e0b32dde5f1337c423a506b48d07403a7d8033"
+		osImage = "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623"
 	)
 	yaml := `
 algod:
@@ -245,17 +245,25 @@ func capturedOSImageHash(t *testing.T) string {
 		}
 		t.Fatalf("locate the zs/tee package: %v", err)
 	}
-	path := filepath.Join(strings.TrimSpace(string(dir)), "testdata", "ds_event_log.json")
+	// A production node's bundle as served (dstack-0.6.5); its event log is a
+	// JSON string inside it.
+	path := filepath.Join(strings.TrimSpace(string(dir)), "testdata", "dstack065_bundle.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
+	}
+	var bundle struct {
+		EventLog string `json:"event_log"`
+	}
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
 	}
 	var events []struct {
 		Event        string `json:"event"`
 		EventPayload string `json:"event_payload"`
 	}
-	if err := json.Unmarshal(raw, &events); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
+	if err := json.Unmarshal([]byte(bundle.EventLog), &events); err != nil {
+		t.Fatalf("parse %s's event_log: %v", path, err)
 	}
 	for _, e := range events {
 		if e.Event == "os-image-hash" {

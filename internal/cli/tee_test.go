@@ -20,7 +20,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -29,11 +28,14 @@ import (
 	"github.com/TxnLab/zerosignal/go/zs/tee"
 )
 
-// teeCaptureDir is the SDK package's testdata: the same live Phala tdx.small
-// CVM the verifier's own suite runs against — quote, event log and /Info
-// response off ONE machine. Reading it rather than taking a copy: a copy is
-// how the three files stop describing the same deployment, which is precisely
-// the substitution the hash gate exists to catch.
+// teeCaptureDir is the SDK package's testdata, which the verifier's own suite
+// runs against. It holds a production node's evidence bundle as served
+// (dstack065_bundle.json: dstack-0.6.5 on tdx.small, Phala's 2026-11 KMS, a
+// published zs-node release) and the /Info response of an earlier probe CVM
+// whose compose carries a root back door (ds_info.json). Reading them rather
+// than taking a copy: a copy is how a quote, its log and its document stop
+// describing the same deployment, which is precisely the substitution the hash
+// gate exists to catch.
 func teeCaptureDir(t *testing.T) string {
 	t.Helper()
 	out, err := exec.Command("go", "list", "-f", "{{.Dir}}", "github.com/TxnLab/zerosignal/go/zs/tee").Output()
@@ -50,38 +52,141 @@ func teeCaptureDir(t *testing.T) string {
 // capturedComposeHash is the compose-hash the capture's event log replays to.
 // A literal, and legitimately so: it is a fact about the capture, and pinning
 // it is what makes the gate assertion below able to fail. Matches the
-// constant of the same meaning in the zs/tee package and internal/config.
-const capturedComposeHash = "6e6f3898b6c20ee50c12713a80453da2c992de95e857d64791b909037f157485"
+// constant of the same meaning in the zs/tee package.
+const capturedComposeHash = "2f9830d792253b000a9a9fd2270e047ec07c5dced7411f4872769f5244123c05"
 
+// probeComposeHash is sha256 of the probe CVM's document (ds_info.json).
+const probeComposeHash = "6e6f3898b6c20ee50c12713a80453da2c992de95e857d64791b909037f157485"
+
+// teeCaptureBundle is the production node's bundle exactly as it served it.
 func teeCaptureBundle(t *testing.T) inject.TEEEvidenceBundle {
 	t.Helper()
-	qhex, err := os.ReadFile(filepath.Join(teeCaptureDir(t), "ds_quote_hex.txt"))
+	raw, err := os.ReadFile(filepath.Join(teeCaptureDir(t), "dstack065_bundle.json"))
 	if err != nil {
-		t.Fatalf("read quote: %v", err)
+		t.Fatalf("read the captured bundle: %v", err)
 	}
-	quote, err := hex.DecodeString(strings.TrimSpace(string(qhex)))
-	if err != nil {
-		t.Fatalf("decode quote: %v", err)
+	var b inject.TEEEvidenceBundle
+	if err := json.Unmarshal(raw, &b); err != nil {
+		t.Fatalf("parse the captured bundle: %v", err)
 	}
-	log, err := os.ReadFile(filepath.Join(teeCaptureDir(t), "ds_event_log.json"))
-	if err != nil {
-		t.Fatalf("read event log: %v", err)
+	if b.AppCompose == "" {
+		t.Fatal("the capture carries no app_compose, so every assertion below is vacuous")
 	}
-	return inject.TEEEvidenceBundle{
-		Mode:           inject.TEEModeDstackTDX,
-		CPUReport:      base64.StdEncoding.EncodeToString(quote),
-		EventLog:       string(log),
-		AppCompose:     teeCaptureAppCompose(t),
-		GeneratedAt:    time.Now().UTC(),
-		RefreshSeconds: 1200,
-	}
+	return b
 }
 
-// teeCaptureAppCompose recovers the measured document from the guest agent's
+// teeCaptureAppCompose is the document the capture published: a released
+// zs-node compose, which the shared rules pass.
+func teeCaptureAppCompose(t *testing.T) string {
+	t.Helper()
+	return teeCaptureBundle(t).AppCompose
+}
+
+// teeProbeBundle is the capture with the probe CVM's document measured into
+// it: its compose-hash event rewritten and the replay written into RTMR3. The
+// hash gate passes, so the content rules are reached on a document that breaks
+// them. Only a run whose chain check is off or stubbed can read it, since the
+// edited quote's signature no longer verifies.
+func teeProbeBundle(t *testing.T) inject.TEEEvidenceBundle {
+	t.Helper()
+	b := remeasured(t, teeCaptureBundle(t), func(events []map[string]any) []map[string]any {
+		return setEvent(t, events, attest.EventComposeHash, probeComposeHash)
+	})
+	b.AppCompose = teeProbeAppCompose(t)
+	return b
+}
+
+// remeasured returns b with its event log edited by edit and the edited log's
+// replay written into the quote's RTMR3, leaving every other register the
+// capture's.
+func remeasured(t *testing.T, b inject.TEEEvidenceBundle, edit func([]map[string]any) []map[string]any) inject.TEEEvidenceBundle {
+	t.Helper()
+	var events []map[string]any
+	if err := json.Unmarshal([]byte(b.EventLog), &events); err != nil {
+		t.Fatal(err)
+	}
+	log, err := json.Marshal(edit(events))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := attest.ParseEventLog(string(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtmr3, _, err := attest.ReplayRTMR3(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote, err := base64.StdEncoding.DecodeString(b.CPUReport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, ok := attest.QuoteRTMR(quote, 3)
+	if !ok {
+		t.Fatal("the capture's quote has no RTMR3")
+	}
+	copy(reg, rtmr3)
+	b.CPUReport = base64.StdEncoding.EncodeToString(quote)
+	b.EventLog = string(log)
+	return b
+}
+
+// setEvent sets the payload of every event named name, failing when the log
+// has none, so an edit cannot silently measure the unedited log.
+func setEvent(t *testing.T, events []map[string]any, name, payload string) []map[string]any {
+	t.Helper()
+	found := false
+	for _, e := range events {
+		if e["event"] == name {
+			e["event_payload"] = payload
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the capture's log has no %s event", name)
+	}
+	return events
+}
+
+// withoutEvent drops every event named name, failing when the log has none.
+func withoutEvent(t *testing.T, events []map[string]any, name string) []map[string]any {
+	t.Helper()
+	out := events[:0:0]
+	for _, e := range events {
+		if e["event"] != name {
+			out = append(out, e)
+		}
+	}
+	if len(out) == len(events) {
+		t.Fatalf("the capture's log has no %s event", name)
+	}
+	return out
+}
+
+// preAuxBinding returns b with the upper half of report_data zeroed: the
+// shape of a node predating 9.9. The capture is a 9.9 quote, so without this
+// a zero upper half could not be reached.
+func preAuxBinding(t *testing.T, b inject.TEEEvidenceBundle) inject.TEEEvidenceBundle {
+	t.Helper()
+	quote, err := base64.StdEncoding.DecodeString(b.CPUReport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rd, ok := attest.QuoteReportData(quote)
+	if !ok {
+		t.Fatal("the capture has no report_data")
+	}
+	clear(rd[32:])
+	b.CPUReport = base64.StdEncoding.EncodeToString(quote)
+	return b
+}
+
+// teeProbeAppCompose recovers the probe CVM's document from its guest agent's
 // /Info response, which double-encodes it: tcb_info is a JSON string whose
 // contents are JSON, and app_compose is a string inside that. Its exact bytes
-// are what dstack hashed, so nothing here may re-marshal.
-func teeCaptureAppCompose(t *testing.T) string {
+// are what dstack hashed, so nothing here may re-marshal. `phala deploy` gave
+// that CVM the deploying machine's SSH key as DSTACK_AUTHORIZED_KEYS.
+func teeProbeAppCompose(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(teeCaptureDir(t), "ds_info.json"))
 	if err != nil {
@@ -178,7 +283,8 @@ func writeTeeTempFile(t *testing.T, name, content string) string {
 //
 // Everything else here could be satisfied by a report generator agreeing with
 // itself. This one drives the command end to end over evidence a real CVM
-// minted, and pins the two values the whole command exists to produce: the
+// minted (its negative half measures the probe's document into that quote),
+// and pins the two values the whole command exists to produce: the
 // compose-hash the replay recovers, and the skeleton digest of the document
 // that hash is over.
 func TestTeeInspect_AgainstTheRealCapture(t *testing.T) {
@@ -213,11 +319,31 @@ func TestTeeInspect_AgainstTheRealCapture(t *testing.T) {
 		t.Errorf("report does not carry the image reference %s:\n%s", imageRef, out)
 	}
 
-	// The capture is a NEGATIVE fixture — `phala deploy` appended the
-	// deploying machine's SSH key as DSTACK_AUTHORIZED_KEYS. A report that
-	// found nothing wrong with it would mean the shared policy never ran.
-	if !strings.Contains(out, string(attest.ViolationRootBackdoorEnv)) {
-		t.Errorf("the root back door in the captured compose is not reported:\n%s", out)
+	// The capture is a published zs-node release, clean under the shared
+	// rules, so both of its values are on the shipped lists.
+	for _, want := range []string{
+		"violations:    none",
+		"[on zs.tee.trusted_compose_skeletons]",
+		"[on zs.tee.trusted_node_images]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the released capture's report lacks %q:\n%s", want, out)
+		}
+	}
+
+	// The probe document measured into the same quote is the NEGATIVE: `phala
+	// deploy` appended the deploying machine's SSH key as
+	// DSTACK_AUTHORIZED_KEYS. A report that found nothing wrong with it would
+	// mean the shared policy never ran.
+	probe, err := runTeeInspect(t, teeCaptureNode(t, teeProbeBundle(t)).URL)
+	if err != nil {
+		t.Fatalf("tee inspect: %v\n%s", err, probe)
+	}
+	if !strings.Contains(probe, "compose-hash gate:  PASS") || !strings.Contains(probe, probeComposeHash) {
+		t.Fatalf("the probe document was not reached through the gate:\n%s", probe)
+	}
+	if !strings.Contains(probe, string(attest.ViolationRootBackdoorEnv)) {
+		t.Errorf("the root back door in the probe compose is not reported:\n%s", probe)
 	}
 }
 
@@ -307,7 +433,7 @@ func TestTeeInspect_ReleaseSkeletonMatchesTheGoTSPin(t *testing.T) {
 // report from the node one, so its absence is a defect even though every value
 // printed is correct.
 func TestTeeInspect_FileModeSaysItVerifiedNothing(t *testing.T) {
-	path := writeTeeTempFile(t, "app-compose.json", teeCaptureAppCompose(t))
+	path := writeTeeTempFile(t, "app-compose.json", teeProbeAppCompose(t))
 
 	out, err := runTeeInspect(t, "--file", path)
 	if err != nil {
@@ -344,7 +470,7 @@ func TestTeeInspect_FileModeSaysItVerifiedNothing(t *testing.T) {
 // exactly what someone would paste into trusted_compose_skeletons, and it
 // would bless a document the hardware never saw.
 func TestTeeInspect_SubstitutedDocumentStopsAtTheGate(t *testing.T) {
-	bundle := teeCaptureBundle(t)
+	bundle := preAuxBinding(t, teeCaptureBundle(t))
 	// Policy-clean, well-formed, and not the measured document.
 	bundle.AppCompose = `{"manifest_version":2,"runner":"docker-compose",` +
 		`"docker_compose_file":"services:\n  zs-node:\n    image: ghcr.io/txnlab/zs-node@sha256:00\n"}`
@@ -362,8 +488,9 @@ func TestTeeInspect_SubstitutedDocumentStopsAtTheGate(t *testing.T) {
 	if strings.Contains(out, "trusted_compose_skeletons:") {
 		t.Errorf("a skeleton digest was printed from an unverified document:\n%s", out)
 	}
-	// The capture is pre-9.9, but a payer refuses this bundle at the compose
-	// gate and never reads the upper half, so the report must not say it would.
+	// The quote is made pre-9.9 above, but a payer refuses this bundle at the
+	// compose gate and never reads the upper half, so the report must not say
+	// it would.
 	if strings.Contains(out, "aux_binding_absent") {
 		t.Errorf("a stopped report predicted a refusal the payer never reaches:\n%s", out)
 	}
@@ -544,7 +671,20 @@ func TestTeeInspect_DebugTDStopsTheReport(t *testing.T) {
 
 // A trusted os-image-hash over another kernel's boot registers is what a
 // forged RTMR3 looks like, so the report stops before printing trust values.
+// The kernel is dstack-0.6.4's, which shares 0.6.5's MRTD and RTMR0 and is
+// trusted itself: its RTMR1 matches a row, just not the one the replay names.
 func TestTeeInspect_ForeignBootChainStopsTheReport(t *testing.T) {
+	const image064 = "feff3645893ad910d4f0e06d8f553cf80a7c9fede2ce0698fa63116283260366"
+	var foreign attest.BootChain
+	for _, c := range attest.TrustedDstackBootChains() {
+		if c.OSImage == image064 {
+			foreign = c
+		}
+	}
+	donor, err := hex.DecodeString(foreign.RTMR1)
+	if err != nil || len(donor) != 48 {
+		t.Fatalf("no measured dstack-0.6.4 RTMR1 to borrow (%q): %v", foreign.RTMR1, err)
+	}
 	bundle := teeCaptureBundle(t)
 	quote, err := base64.StdEncoding.DecodeString(bundle.CPUReport)
 	if err != nil {
@@ -554,7 +694,10 @@ func TestTeeInspect_ForeignBootChainStopsTheReport(t *testing.T) {
 	if !ok {
 		t.Fatal("the capture has no RTMR1")
 	}
-	rtmr1[0] ^= 1
+	if bytes.Equal(rtmr1, donor) {
+		t.Fatal("0.6.4's RTMR1 is the capture's own, so the edit below changes nothing")
+	}
+	copy(rtmr1, donor)
 	bundle.CPUReport = base64.StdEncoding.EncodeToString(quote)
 	srv := teeCaptureNode(t, bundle)
 	good := func(context.Context, []byte) error { return nil }
@@ -564,15 +707,19 @@ func TestTeeInspect_ForeignBootChainStopsTheReport(t *testing.T) {
 		t.Fatalf("tee inspect --chain: %v\n%s", err, out)
 	}
 	var rep struct {
-		Verified  bool   `json:"verified"`
-		Stop      string `json:"stop"`
-		Skeletons string `json:"trusted_compose_skeletons_value"`
+		Verified    bool   `json:"verified"`
+		Stop        string `json:"stop"`
+		Skeletons   string `json:"trusted_compose_skeletons_value"`
+		KeyProvider *bool  `json:"key_provider_trusted"`
 	}
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("--json did not emit JSON: %v\n%s", err, out)
 	}
-	if rep.Verified || rep.Skeletons != "" {
-		t.Errorf("a foreign boot chain reported verified=%v skeleton=%q", rep.Verified, rep.Skeletons)
+	// The KMS verdict reads RTMR3's replay, which a foreign boot chain
+	// leaves unauthenticated, so it must be withheld like the rest.
+	if rep.Verified || rep.Skeletons != "" || rep.KeyProvider != nil {
+		t.Errorf("a foreign boot chain reported verified=%v skeleton=%q key_provider_trusted=%v",
+			rep.Verified, rep.Skeletons, rep.KeyProvider)
 	}
 	if !strings.Contains(rep.Stop, "RTMR1") {
 		t.Errorf("stop = %q, want the boot-chain refusal naming RTMR1", rep.Stop)
@@ -584,39 +731,9 @@ func TestTeeInspect_ForeignBootChainStopsTheReport(t *testing.T) {
 // capture's.
 func withOSImageClaim(t *testing.T, b inject.TEEEvidenceBundle, osImage string) inject.TEEEvidenceBundle {
 	t.Helper()
-	var events []map[string]any
-	if err := json.Unmarshal([]byte(b.EventLog), &events); err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range events {
-		if e["event"] == attest.EventOSImageHash {
-			e["event_payload"] = osImage
-		}
-	}
-	log, err := json.Marshal(events)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := attest.ParseEventLog(string(log))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rtmr3, _, err := attest.ReplayRTMR3(parsed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	quote, err := base64.StdEncoding.DecodeString(b.CPUReport)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg, ok := attest.QuoteRTMR(quote, 3)
-	if !ok {
-		t.Fatal("the capture's quote has no RTMR3")
-	}
-	copy(reg, rtmr3)
-	b.CPUReport = base64.StdEncoding.EncodeToString(quote)
-	b.EventLog = string(log)
-	return b
+	return remeasured(t, b, func(events []map[string]any) []map[string]any {
+		return setEvent(t, events, attest.EventOSImageHash, osImage)
+	})
 }
 
 // A listed image with no measured row is a gap in our table, not a forgery,
@@ -629,6 +746,7 @@ func TestTeeInspect_UnmeasuredBootChain(t *testing.T) {
 		Stop           string `json:"stop"`
 		Skeletons      string `json:"trusted_compose_skeletons_value"`
 		OSImageTrusted *bool  `json:"os_image_on_trusted_list"`
+		KeyProvider    *bool  `json:"key_provider_trusted"`
 	}
 	run := func(osImage string) report {
 		srv := teeCaptureNode(t, withOSImageClaim(t, teeCaptureBundle(t), osImage))
@@ -650,6 +768,9 @@ func TestTeeInspect_UnmeasuredBootChain(t *testing.T) {
 	}
 	if !strings.Contains(rep.Stop, "no measured boot chain") || !strings.Contains(rep.Stop, "RTMR0 ") {
 		t.Errorf("stop = %q, want the unmeasured-image message with the registers", rep.Stop)
+	}
+	if rep.KeyProvider != nil {
+		t.Errorf("key_provider_trusted = %v on a report stopped before the KMS check", *rep.KeyProvider)
 	}
 	if strings.Contains(rep.Stop, "not necessarily written") {
 		t.Errorf("stop = %q reads as a forgery for a table gap", rep.Stop)
@@ -720,7 +841,12 @@ func TestTeeInspect_WithoutChainIsNotVerifiedAndSaysSo(t *testing.T) {
 // node — so unlike a FAIL it must not stop the report, and unlike a PASS it
 // must not set verified. The two are deliberately not complements.
 func TestTeeInspect_CollateralUnreachableStillReports(t *testing.T) {
-	srv := teeCaptureNode(t, teeCaptureBundle(t))
+	// Without the node's carried collateral, so the fallback onto it cannot
+	// decide this report: the capture carries a real set, whose verdict
+	// changes with the date.
+	b := teeCaptureBundle(t)
+	b.Collateral = nil
+	srv := teeCaptureNode(t, b)
 	down := func(context.Context, []byte) error {
 		return fmt.Errorf("%w: dial tcp: i/o timeout", tee.ErrCollateralUnavailable)
 	}
@@ -911,7 +1037,7 @@ func TestTeeInspect_CarriedCollateralIsNotASecondOpinion(t *testing.T) {
 // Three verdicts in one run — one positive, one negative, one absent — which is
 // what keeps this from passing on a hardcoded note.
 func TestTeeInspect_AnnotatesTheRulesThatGate(t *testing.T) {
-	srv := teeCaptureNode(t, teeCaptureBundle(t))
+	srv := teeCaptureNode(t, teeProbeBundle(t))
 
 	out, err := runTeeInspect(t, srv.URL)
 	if err != nil {
@@ -921,8 +1047,9 @@ func TestTeeInspect_AnnotatesTheRulesThatGate(t *testing.T) {
 	if !strings.Contains(out, "[on zs.tee.trusted_os_images]") {
 		t.Errorf("os-image-hash carries no allowlist verdict:\n%s", out)
 	}
-	// The release lists ship and the capture is NOT a published release, so
-	// this is the rule that refuses it — and the one an operator must read.
+	// The release lists ship and the probe document is NOT a published
+	// release, so this is the rule that refuses it — and the one an operator
+	// must read.
 	if !strings.Contains(out, "[NOT on zs.tee.trusted_compose_skeletons]") {
 		t.Errorf("the skeleton digest carries no verdict, so the report is silent about the "+
 			"rule that actually refuses this node:\n%s", out)
@@ -934,29 +1061,101 @@ func TestTeeInspect_AnnotatesTheRulesThatGate(t *testing.T) {
 	}
 }
 
+// The report must say when a node's keys came from a KMS payers refuse, since
+// nothing else in it would: the quote, the image and the compose can all be
+// clean. The capture names Phala's 2026-11 KMS and is the control; the other
+// rows rewrite or remove its key-provider event and write the replay into
+// RTMR3, which only a run without --chain can reach. A refusal is annotated,
+// not a stop: the measurements are authenticated, so the release values stay
+// genuine and the report goes on to print them.
+func TestTeeInspect_AnnotatesTheKeyProvider(t *testing.T) {
+	const leaked = `{"name":"kms","id":"3059301306072a8648ce3d020106082a8648ce3d030107034200048844eb42ccdf8c52fd4f174f362fcb9bbd19c45fd48f1edec2d8f1ca23536ec1a74021b4cee610c074f8294d431b2b7fee2c39e5333fdaf0a4522d43fb159d9f"}`
+	keyProvider := func(payload *string) func(*testing.T, inject.TEEEvidenceBundle) inject.TEEEvidenceBundle {
+		return func(t *testing.T, b inject.TEEEvidenceBundle) inject.TEEEvidenceBundle {
+			return remeasured(t, b, func(events []map[string]any) []map[string]any {
+				if payload == nil {
+					return withoutEvent(t, events, attest.EventKeyProvider)
+				}
+				return setEvent(t, events, attest.EventKeyProvider, hex.EncodeToString([]byte(*payload)))
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*testing.T, inject.TEEEvidenceBundle) inject.TEEEvidenceBundle
+		want bool
+		note string
+	}{
+		{"trusted", nil, true, "[a trusted KMS]"},
+		{"leaked", keyProvider(new(leaked)), false, "8844eb42"},
+		{"absent", keyProvider(nil), false, "no key-provider event"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := teeCaptureBundle(t)
+			if tc.edit != nil {
+				bundle = tc.edit(t, bundle)
+			}
+			srv := teeCaptureNode(t, bundle)
+			out, err := runTeeInspect(t, srv.URL, "--json")
+			if err != nil {
+				t.Fatalf("tee inspect: %v\n%s", err, out)
+			}
+			var rep teeReport
+			if err := json.Unmarshal([]byte(out), &rep); err != nil {
+				t.Fatalf("decode report: %v\n%s", err, out)
+			}
+			if rep.KeyProviderTrusted == nil || *rep.KeyProviderTrusted != tc.want {
+				t.Fatalf("key_provider_trusted = %v, want %v", rep.KeyProviderTrusted, tc.want)
+			}
+			if tc.want != (rep.KeyProviderRefusal == "") {
+				t.Fatalf("key_provider_refusal = %q with trusted = %v", rep.KeyProviderRefusal, tc.want)
+			}
+			if rep.Stop != "" || rep.SkeletonDigest == "" {
+				t.Fatalf("the KMS verdict stopped the report (stop %q, skeleton %q)", rep.Stop, rep.SkeletonDigest)
+			}
+
+			text, err := runTeeInspect(t, srv.URL)
+			if err != nil {
+				t.Fatalf("tee inspect: %v\n%s", err, text)
+			}
+			line := regexp.MustCompile(`(?m)^  key-provider:.*$`).FindString(text)
+			if !strings.Contains(line, tc.note) || tc.want == strings.Contains(line, "[REFUSED — ") {
+				t.Errorf("key-provider line = %q, want it to carry %q:\n%s", line, tc.note, text)
+			}
+		})
+	}
+}
+
 // The report must say when a node records an unencrypted data disk, because
 // every payer refuses it and nothing else in the report would. The capture is
-// dstack-0.5.9 and records nothing, so the event is appended and its replay
-// written into RTMR3; without --chain nothing authenticates the quote, which is
-// what makes that edit reachable here. The "31" row is the control.
+// dstack-0.6.5 and records "31"; the other rows rewrite or remove that event
+// and write the replay into RTMR3. Without --chain nothing authenticates the
+// quote, which is what makes those edits reachable here. The capture as
+// minted is the control.
 func TestTeeInspect_AnnotatesAnUnencryptedDataDisk(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// payload is appended as a storage-encrypted event; nil leaves the
-		// capture as minted, which is every 0.5.x node.
-		payload *string
+		// edit is applied to the capture; nil leaves it as minted.
+		edit func(*testing.T, inject.TEEEvidenceBundle) inject.TEEEvidenceBundle
+		// recorded is whether the edited log carries the event at all.
+		recorded bool
 		// want is the JSON verdict; nil means no verdict was recorded.
 		want *bool
 		note string
 	}{
-		{"absent", nil, nil, ""},
-		{"encrypted", new("31"), new(true), "[encrypted]"},
-		{"unencrypted", new("30"), new(false), "[REFUSED — the data disk is not recorded as encrypted]"},
+		// The 0.5.x shape: no record.
+		{"absent", func(t *testing.T, b inject.TEEEvidenceBundle) inject.TEEEvidenceBundle {
+			return withStorageEvent(t, b, nil)
+		}, false, nil, ""},
+		{"encrypted", nil, true, new(true), "[encrypted]"},
+		{"unencrypted", func(t *testing.T, b inject.TEEEvidenceBundle) inject.TEEEvidenceBundle {
+			return withStorageEvent(t, b, new("30"))
+		}, true, new(false), "[REFUSED — the data disk is not recorded as encrypted]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := teeCaptureBundle(t)
-			if tc.payload != nil {
-				bundle = withStorageEvent(t, bundle, *tc.payload)
+			if tc.edit != nil {
+				bundle = tc.edit(t, bundle)
 			}
 			srv := teeCaptureNode(t, bundle)
 			out, err := runTeeInspect(t, srv.URL, "--json")
@@ -982,51 +1181,26 @@ func TestTeeInspect_AnnotatesAnUnencryptedDataDisk(t *testing.T) {
 			}
 			line := regexp.MustCompile(`(?m)^  storage-encrypted:.*$`).FindString(text)
 			switch {
-			case tc.payload == nil && line != "":
+			case !tc.recorded && line != "":
 				t.Errorf("a storage-encrypted line for a node that recorded none: %q", line)
-			case tc.payload != nil && !strings.HasSuffix(line, tc.note):
+			case tc.recorded && !strings.HasSuffix(line, tc.note):
 				t.Errorf("storage-encrypted line = %q, want it to end %q:\n%s", line, tc.note, text)
 			}
 		})
 	}
 }
 
-// withStorageEvent appends a storage-encrypted runtime event to b's log and
-// writes the edited log's replay into the quote's RTMR3.
-func withStorageEvent(t *testing.T, b inject.TEEEvidenceBundle, payload string) inject.TEEEvidenceBundle {
+// withStorageEvent sets the payload of the capture's storage-encrypted event,
+// or removes the event when payload is nil, and writes the edited log's replay
+// into the quote's RTMR3.
+func withStorageEvent(t *testing.T, b inject.TEEEvidenceBundle, payload *string) inject.TEEEvidenceBundle {
 	t.Helper()
-	var events []map[string]any
-	if err := json.Unmarshal([]byte(b.EventLog), &events); err != nil {
-		t.Fatal(err)
-	}
-	events = append(events, map[string]any{
-		"imr": 3, "event_type": attest.DstackRuntimeEventType, "digest": "",
-		"event": attest.EventStorageEncrypted, "event_payload": payload,
+	return remeasured(t, b, func(events []map[string]any) []map[string]any {
+		if payload == nil {
+			return withoutEvent(t, events, attest.EventStorageEncrypted)
+		}
+		return setEvent(t, events, attest.EventStorageEncrypted, *payload)
 	})
-	log, err := json.Marshal(events)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := attest.ParseEventLog(string(log))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rtmr3, _, err := attest.ReplayRTMR3(parsed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	quote, err := base64.StdEncoding.DecodeString(b.CPUReport)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg, ok := attest.QuoteRTMR(quote, 3)
-	if !ok {
-		t.Fatal("the capture's quote has no RTMR3")
-	}
-	copy(reg, rtmr3)
-	b.CPUReport = base64.StdEncoding.EncodeToString(quote)
-	b.EventLog = string(log)
-	return b
 }
 
 // A log that replays but carries no compose-hash event is a state SPEC §3e
@@ -1116,10 +1290,11 @@ func mustJSONString(t *testing.T, s string) string {
 	return string(b)
 }
 
-// teeCaptureWithAux returns the capture with an aux binding spliced into the
-// upper half of report_data, making it a 9.9 quote. The real capture is
-// pre-9.9 (zero upper half). The splice goes through attest.QuoteReportData,
-// which returns a subslice of the quote, so there is no offset literal here.
+// teeCaptureWithAux returns the capture serving models, with an aux binding
+// over them spliced into the upper half of report_data in place of the one
+// the capture's own catalog produced. The splice goes through
+// attest.QuoteReportData, which returns a subslice of the quote, so there is
+// no offset literal here.
 //
 // The spliced quote's signature no longer verifies. `tee inspect` only reads
 // whether the upper half is zero, with no chain check unless --chain is set.
@@ -1266,10 +1441,13 @@ func TestTeeInspect_AttestedModelSection(t *testing.T) {
 		}
 	})
 
-	// The unspliced capture: a genuine pre-9.9 quote, so this is the real
-	// hardware-signed shape rather than an approximation of it.
+	// The capture with its upper half zeroed: the shape every node predating
+	// 9.9 mints. With no models, too: on the wire that is the same JSON as a
+	// 9.9 node attesting an empty catalog, the case the two notes split.
 	t.Run("a zero upper half is reported as a node predating 9.9", func(t *testing.T) {
-		out, err := runTeeInspect(t, teeCaptureNode(t, teeCaptureBundle(t)).URL)
+		b := teeCaptureBundle(t)
+		b.AppModels = nil
+		out, err := runTeeInspect(t, teeCaptureNode(t, preAuxBinding(t, b)).URL)
 		if err != nil {
 			t.Fatalf("tee inspect: %v\n%s", err, out)
 		}
@@ -1337,7 +1515,7 @@ func TestTeeInspect_AttestedModelSection(t *testing.T) {
 		}},
 	} {
 		t.Run("an unusable quote is not a pre-9.9 node: "+c.name, func(t *testing.T) {
-			b := teeCaptureBundle(t) // zero upper half, so a misread says pre-9.9
+			b := preAuxBinding(t, teeCaptureBundle(t)) // so a misread says pre-9.9
 			b.AppModels = nil
 			c.mangle(t, &b)
 			out, err := runTeeInspect(t, teeCaptureNode(t, b).URL)

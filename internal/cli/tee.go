@@ -211,6 +211,10 @@ type teeReport struct {
 	// nil when the replay carries no storage-encrypted event, which is every
 	// dstack 0.5.x image: nothing was recorded, so there is no verdict.
 	StorageEncrypted *bool `json:"storage_encrypted,omitempty"`
+	// nil when the report stopped before the check, as a payer would.
+	// KeyProviderRefusal says why when it is false.
+	KeyProviderTrusted *bool  `json:"key_provider_trusted,omitempty"`
+	KeyProviderRefusal string `json:"key_provider_refusal,omitempty"`
 
 	SkeletonDigest string `json:"trusted_compose_skeletons_value,omitempty"`
 	ImageRef       string `json:"trusted_node_images_value,omitempty"`
@@ -315,9 +319,10 @@ func (r teeReport) writeText(w io.Writer) {
 	// gate failure, and those all live after the Stop check.
 	if len(r.Measurements) > 0 {
 		fmt.Fprintln(w, "\nmeasurements (replayed from the event log)")
-		// key-provider is in the map and deliberately not on this list: its
-		// payload is a hex-encoded certificate blob that would bury the values
-		// a reader is here for. --json carries the whole replay.
+		// key-provider's value is deliberately not on this list: its payload
+		// is the hex of a JSON object carrying the KMS root's DER public key,
+		// which would bury the values a reader is here for. Its verdict is
+		// printed below the loop, and --json carries the whole replay.
 		for _, name := range []string{
 			attest.EventComposeHash, attest.EventOSImageHash,
 			attest.EventAppID, attest.EventInstanceID, attest.EventStorageEncrypted,
@@ -351,6 +356,14 @@ func (r teeReport) writeText(w io.Writer) {
 				}
 			}
 			fmt.Fprintln(w, line)
+		}
+		switch {
+		case r.KeyProviderTrusted == nil:
+		case *r.KeyProviderTrusted:
+			fmt.Fprintf(w, "  %-19s [a trusted KMS]\n", attest.EventKeyProvider+":")
+		default:
+			fmt.Fprintf(w, "  %-19s [REFUSED — %s; payers accept a node only when its keys come from a KMS this build lists]\n",
+				attest.EventKeyProvider+":", r.KeyProviderRefusal)
 		}
 	}
 
@@ -679,6 +692,14 @@ func (f *teeInspect) inspectNode(ctx context.Context, cfg config.TEEConfig, poli
 	if _, recorded := measurements[attest.EventStorageEncrypted]; recorded {
 		encrypted := attest.VerifyStorageEncrypted(measurements) == nil
 		rep.StorageEncrypted = &encrypted
+	}
+	// The KMS the guest took its keys from, judged as the verifier judges it:
+	// against the compose policy's list, or Phala's when that is empty.
+	kpErr := attest.VerifyKeyProvider(measurements, policy.KeyProviderIDs)
+	trusted := kpErr == nil
+	rep.KeyProviderTrusted = &trusted
+	if kpErr != nil {
+		rep.KeyProviderRefusal = strings.TrimPrefix(kpErr.Error(), "attest: ")
 	}
 
 	// THE COMPOSE-HASH PIN IS ONLY ANNOTATED WHEN IT WILL BE CONSULTED, and
