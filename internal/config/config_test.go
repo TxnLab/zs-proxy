@@ -68,6 +68,7 @@ func clearProxyEnv(t *testing.T) {
 		"PROXY_ZS_PRIVACY",
 		"PROXY_ZS_ALLOW_PRIVATE_OPERATORS",
 		"PROXY_ZS_ALLOW_STAGING",
+		"PROXY_ZS_SPLIT_EQUIVALENT_MODELS",
 		"PROXY_ZS_TEE_VERIFIER",
 		"PROXY_ZS_TEE_ALLOW_STUB",
 		"PROXY_ZS_TEE_REQUIRE_FOR_MODELS",
@@ -228,6 +229,35 @@ func TestAllowStaging_DefaultOffEnvFlips(t *testing.T) {
 	applyEnv(cfg)
 	if !cfg.Zs.AllowStaging {
 		t.Error("PROXY_ZS_ALLOW_STAGING=true did not enable staging routing")
+	}
+}
+
+// One model's spellings are merged unless the payer opts out.
+func TestSplitEquivalentModels_DefaultOffEnvFlips(t *testing.T) {
+	clearProxyEnv(t)
+	if defaults().Zs.SplitEquivalentModels {
+		t.Error("defaults().Zs.SplitEquivalentModels = true, want false (merge spellings by default)")
+	}
+	cfg := defaults()
+	t.Setenv("PROXY_ZS_SPLIT_EQUIVALENT_MODELS", "true")
+	applyEnv(cfg)
+	if !cfg.Zs.SplitEquivalentModels {
+		t.Error("PROXY_ZS_SPLIT_EQUIVALENT_MODELS=true did not split spellings")
+	}
+
+	// The documented YAML key, through Load: a mistyped tag would go unread.
+	clearProxyEnv(t)
+	setValidEscrowEnv(t)
+	path := filepath.Join(t.TempDir(), "cfg.yaml")
+	if err := os.WriteFile(path, []byte("zs:\n  split_equivalent_models: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load err = %v", err)
+	}
+	if !loaded.Zs.SplitEquivalentModels {
+		t.Error("yaml split_equivalent_models: true was not read")
 	}
 }
 
