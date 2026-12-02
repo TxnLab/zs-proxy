@@ -513,13 +513,14 @@ func DoctorConfig(cfg *config.Config, log *slog.Logger) zs.Config {
 			DetailsConcurrency: h.DetailsConcurrency,
 			OperatorIDs:        h.OperatorIDs,
 		},
-		ReserveTimeout:    h.ReserveTimeout,
-		AllowStaging:      h.AllowStaging,
-		AllowPrivateHosts: h.AllowPrivateOperators,
-		UseEnvProxy:       true,
-		Tokenizer:         buildTokenizer(h),
-		Logger:            log,
-		Remedies:          RemediesFor(cfg),
+		ReserveTimeout:        h.ReserveTimeout,
+		AllowStaging:          h.AllowStaging,
+		SplitEquivalentModels: h.SplitEquivalentModels,
+		AllowPrivateHosts:     h.AllowPrivateOperators,
+		UseEnvProxy:           true,
+		Tokenizer:             buildTokenizer(h),
+		Logger:                log,
+		Remedies:              RemediesFor(cfg),
 	}
 }
 

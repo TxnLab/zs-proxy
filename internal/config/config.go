@@ -220,6 +220,15 @@ type ZsConfig struct {
 	// "allow staging" toggle so both route identically.
 	AllowStaging bool `yaml:"allow_staging"`
 
+	// SplitEquivalentModels keeps every wire id its own model. By default
+	// (false) /v1/models lists one entry for the ids nodes serve as the same
+	// model (one weights digest, else one declared HuggingFace source, else one
+	// frontier canonical id), and a request for any of them can go to a node
+	// serving another, under that node's own id. Set to true (or
+	// PROXY_ZS_SPLIT_EQUIVALENT_MODELS=true) to list and route each id alone.
+	// Feeds zs.Config.SplitEquivalentModels.
+	SplitEquivalentModels bool `yaml:"split_equivalent_models"`
+
 	// ProxyPayerAddr is the Algorand address the wallet signs both
 	// group members with. Must be present in the keystore loaded at
 	// startup. Optional in config when exactly one mnemonic is loaded —
@@ -712,6 +721,11 @@ func applyEnv(cfg *Config) {
 	if v, ok := os.LookupEnv("PROXY_ZS_ALLOW_STAGING"); ok {
 		if b, err := strconv.ParseBool(v); err == nil {
 			cfg.Zs.AllowStaging = b
+		}
+	}
+	if v, ok := os.LookupEnv("PROXY_ZS_SPLIT_EQUIVALENT_MODELS"); ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.Zs.SplitEquivalentModels = b
 		}
 	}
 	if v, ok := lookupDuration("PROXY_ZS_SETTLEMENT_GRACE"); ok {

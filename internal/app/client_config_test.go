@@ -92,6 +92,7 @@ func TestClientConfigFor_ThreadsEveryField(t *testing.T) {
 	h.OperatorIDs = []uint64{20, 21}
 	h.ReserveTimeout = 22 * time.Second
 	h.AllowStaging = true
+	h.SplitEquivalentModels = true
 	h.AllowPrivateOperators = new(true)
 
 	opts := Options{DebugLogBodies: true, SpendGuard: &spend.Guard{}}
@@ -152,9 +153,9 @@ func TestClientConfigFor_ThreadsEveryField(t *testing.T) {
 			t.Errorf("Discovery.%s is not covered by this test", v.Type().Field(i).Name)
 		}
 	}
-	if !got.AllowStaging || got.AllowPrivateHosts == nil || !*got.AllowPrivateHosts || !got.UseEnvProxy || !got.DebugLogBodies {
-		t.Errorf("AllowStaging %v, AllowPrivateHosts %v, UseEnvProxy %v, DebugLogBodies %v",
-			got.AllowStaging, got.AllowPrivateHosts, got.UseEnvProxy, got.DebugLogBodies)
+	if !got.AllowStaging || got.AllowPrivateHosts == nil || !*got.AllowPrivateHosts || !got.UseEnvProxy || !got.DebugLogBodies || !got.SplitEquivalentModels {
+		t.Errorf("AllowStaging %v, AllowPrivateHosts %v, UseEnvProxy %v, DebugLogBodies %v, SplitEquivalentModels %v",
+			got.AllowStaging, got.AllowPrivateHosts, got.UseEnvProxy, got.DebugLogBodies, got.SplitEquivalentModels)
 	}
 	if g, ok := got.SpendGuard.(*spend.Guard); !ok || g != opts.SpendGuard {
 		t.Errorf("SpendGuard = %#v, want the proxy's guard", got.SpendGuard)
@@ -246,7 +247,7 @@ func TestClientConfigFor_AllowPrivateOperatorsPassesThrough(t *testing.T) {
 // SSRF dial guard, and reading AllowPrivacyOverride from another knob lets a
 // caller turn relaying off that the payer never allowed.
 func TestClientConfigFor_BoolsAreOneHot(t *testing.T) {
-	type bools struct{ override, staging, private, debug bool }
+	type bools struct{ override, staging, private, debug, split bool }
 	for _, tc := range []struct {
 		name string
 		set  func(*config.Config, *Options)
@@ -256,11 +257,12 @@ func TestClientConfigFor_BoolsAreOneHot(t *testing.T) {
 		{"allow_staging", func(c *config.Config, _ *Options) { c.Zs.AllowStaging = true }, bools{staging: true}},
 		{"allow_private_operators", func(c *config.Config, _ *Options) { c.Zs.AllowPrivateOperators = new(true) }, bools{private: true}},
 		{"-debug-bodies", func(_ *config.Config, o *Options) { o.DebugLogBodies = true }, bools{debug: true}},
+		{"split_equivalent_models", func(c *config.Config, _ *Options) { c.Zs.SplitEquivalentModels = true }, bools{split: true}},
 	} {
 		cfg, opts := &config.Config{}, Options{}
 		tc.set(cfg, &opts)
 		c := clientConfigFor(cfg, algorandKeys(), "", "", nil, opts, quietLogger())
-		if got := (bools{c.AllowPrivacyOverride, c.AllowStaging, c.AllowPrivateHosts != nil && *c.AllowPrivateHosts, c.DebugLogBodies}); got != tc.want {
+		if got := (bools{c.AllowPrivacyOverride, c.AllowStaging, c.AllowPrivateHosts != nil && *c.AllowPrivateHosts, c.DebugLogBodies, c.SplitEquivalentModels}); got != tc.want {
 			t.Errorf("only %s set: got %+v, want %+v", tc.name, got, tc.want)
 		}
 	}

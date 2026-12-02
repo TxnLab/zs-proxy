@@ -207,6 +207,18 @@ zs:
   # Mirrors the client's Model Routing "allow staging" toggle.
   #allow_staging: false
 
+  # Operators spell one model differently (deepseek-v4-1-flash on one node,
+  # deepseek/deepseek-v4.1-flash on another). By default the model lists
+  # (/v1/models, and /v1/zs/details, which `zs-proxy models` and `connect`
+  # read) show such ids once, under the spelling most operators use, when
+  # their nodes declare the same weights digest, else the same HuggingFace
+  # source, else the same frontier canonical id; two different digests are
+  # never merged. Every spelling stays requestable, and a request for any of
+  # them can be served by a node using another, under that node's own id; the
+  # response still names the model you asked for. Set true (or
+  # PROXY_ZS_SPLIT_EQUIVALENT_MODELS=true) to list and route each id alone.
+  #split_equivalent_models: false
+
   # Confidential mode (TEE) verification of operator attestation evidence.
   # Operators that don't advertise TEE on /v1/zs/details are unaffected
   # by everything in this block. See TEE.md in TxnLab/zerosignal for the
