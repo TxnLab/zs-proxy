@@ -42,8 +42,8 @@ github.com/AzureAD/microsoft-authentication-extensions-for-go/cache v0.1.1 h1:WJ
 github.com/AzureAD/microsoft-authentication-extensions-for-go/cache v0.1.1/go.mod h1:tCcJZ0uHAmvjsVYzEFivsRTN00oz5BEsRgQHu5JZ9WE=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1 h1:0O6j18nQDoIff6/mtosT5LNU2WehEwp+LqfX6699oqY=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1/go.mod h1:xdYAf5bjkOpsd3auA8riiJW4vneBubt9caavL7626jQ=
-github.com/TxnLab/zerosignal/go v0.25.5 h1:wULrm8vqGbRBY9BqmeuvZGpyZM+hwXGU5Q7C8HiOw7w=
-github.com/TxnLab/zerosignal/go v0.25.5/go.mod h1:DYJTxvkvHTV6yri3vQ23UWcDzXY1ea38KAFHjvh3xnw=
+github.com/TxnLab/zerosignal/go v0.27.0 h1:bH3XFaU8bRJAV8em/zVNUbrWjyCPqwthwFnQ84+CY9E=
+github.com/TxnLab/zerosignal/go v0.27.0/go.mod h1:xe1mLkoHsh9OXEcioB10PKR3N1ytwcu3agl0xUhWlts=
 github.com/algonode/go-algorand-hd-wallet v0.1.2 h1:KRJEOQMcOEgSTUDsA1o4JIIxpqzl49Zb4akZYwBWhQE=
 github.com/algonode/go-algorand-hd-wallet v0.1.2/go.mod h1:qzY39UESh0fXsWVf4QMEmo57EuzXMdL0bS8AWypiDhc=
 github.com/algorand/avm-abi v0.2.0 h1:bkjsG+BOEcxUcnGSALLosmltE0JZdg+ZisXKx0UDX2k=
