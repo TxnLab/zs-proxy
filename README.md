@@ -118,6 +118,53 @@ Grab the archive for your platform from the
 
 Verify against `checksums.txt`, extract, and put `zs-proxy` on your `PATH`.
 
+### Docker
+
+A container is the way to run the payer beside an agent that is also in Docker, or on a host
+you don't install onto. Build the image from a checkout:
+
+```sh
+make docker                    # or: docker build -t zs-proxy:local .
+```
+
+Set up the wallet in a volume once, then run the proxy:
+
+```sh
+docker volume create zs-data
+docker run --rm -it -v zs-data:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE \
+  zs-proxy:local wallet import                  # paste the 24- or 25-word phrase
+docker run -d --name zs-proxy -p 127.0.0.1:9376:9376 -v zs-data:/data \
+  -e ZEROSIGNAL_KEYSTORE_PASSPHRASE zs-proxy:local
+```
+
+(`-e ZEROSIGNAL_KEYSTORE_PASSPHRASE` with no value takes it from your shell, so it
+never lands in the command line. To pipe the phrase in instead of pasting it, use
+`-i` and `wallet import --stdin`.)
+
+[`docker-compose.example.yaml`](./docker-compose.example.yaml) is the same stack as a compose
+file. Four things worth knowing before you run it:
+
+- **`/data` is the whole of the proxy's state** — it is `ZEROSIGNAL_HOME`: wallet, spend tally
+  and its locks, ticket journal, operator catalog, TEE collateral cache, and a `config.yaml` if
+  you drop one there. Mount it as a volume, or the wallet is gone at the next `docker run`.
+  One container per volume: the spend guard and ticket journal take a file lock. The one config
+  key the image overrides is `server.listen`: it sets `PROXY_SERVER_LISTEN=0.0.0.0:9376`, and
+  `PROXY_*` variables are applied after the file, so change the bind address with the variable.
+- **Publish to the host's loopback**, as above. The listener inside the container is
+  `0.0.0.0:9376`, and the HTTP surface has **no authentication** — any API key is accepted —
+  while the process signs escrow with the wallet's USDC. Anything that can reach the port can
+  spend that balance.
+- **`docker stop` is the graceful drain.** The binary is PID 1 and takes SIGTERM, so no init is
+  needed. The write timeout is deliberately 0, so a generation can still be streaming when the
+  drain starts; give a stop longer than the 10s default (`stop_grace_period`, or `docker stop -t
+  60`) instead of letting it escalate to SIGKILL.
+- **The wallet is the encrypted file backend**, because a container has no OS keychain. That is
+  what `ZEROSIGNAL_KEYSTORE_PASSPHRASE` unlocks, on every command — without it, an interactive
+  run (`docker run -it`) prompts. An env mnemonic also works and keeps no wallet in the volume.
+
+Every wallet and ticket command runs in the same image against the same volume, e.g.
+`docker run --rm -v zs-data:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE zs-proxy:local tickets`.
+
 ## Run the proxy
 
 `proxy start` backgrounds a self-managed daemon and returns you to the shell with the
@@ -321,6 +368,7 @@ Running a node instead of using one? See the
 
 ```sh
 go build -o zs-proxy .        # or: make zs-proxy   → out/zs-proxy
+make docker                   # container image (see Docker above)
 go test ./...
 ```
 

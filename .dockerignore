@@ -1,0 +1,15 @@
+# Build context for the Dockerfile: only what `go build` reads.
+.git
+.github
+.goreleaser.yaml
+dist
+out
+config.yaml
+.env.release
+*.md
+
+# A workspace `use` overrides the go.mod require, so a copy of this tree that
+# sits inside one would build the protocol from whatever is on that machine's
+# disk instead of the pinned module the image is supposed to carry.
+go.work
+go.work.sum

@@ -1,0 +1,54 @@
+# Example docker compose stack for the zs-proxy payer. Copy to
+# `docker-compose.yaml` and make it yours.
+#
+# One-time wallet setup into the volume, then start the proxy:
+#
+#   docker volume create zs-data
+#   ZEROSIGNAL_KEYSTORE_PASSPHRASE='…' \
+#     docker compose run --rm zs-proxy wallet import           # paste the phrase
+#   ZEROSIGNAL_KEYSTORE_PASSPHRASE='…' docker compose up -d
+#
+# To pipe the phrase in instead, `docker compose run --rm -T zs-proxy wallet
+# import --stdin` reads it from stdin.
+#
+# The container's wallet is the encrypted *file* backend (a container has no OS
+# keychain), so ZEROSIGNAL_KEYSTORE_PASSPHRASE is what unlocks it, on every
+# command, not just setup.
+
+services:
+  zs-proxy:
+    build: .
+    image: zs-proxy:local
+    restart: unless-stopped
+
+    # LOOPBACK ONLY. The proxy's HTTP surface has no authentication — any API
+    # key is accepted — and it signs escrow with the wallet's USDC, so anything
+    # that can reach this port can spend that balance. Publish to 0.0.0.0 (or
+    # a LAN address) only if you also put something in front that authenticates.
+    ports:
+      - "127.0.0.1:9376:9376"
+
+    # The whole of what a restart needs: wallet, spend tally, ticket journal,
+    # operator catalog, TEE cache, and a config.yaml if you put one here.
+    # Run ONE container per volume — the spend guard and ticket journal take a
+    # file lock, and a second writer falls back to in-memory state.
+    volumes:
+      - zs-data:/data
+
+    environment:
+      # Fails the command loudly if unset, rather than starting a proxy that
+      # can't open its wallet. Put it in a git-ignored .env for compose.
+      ZEROSIGNAL_KEYSTORE_PASSPHRASE: ${ZEROSIGNAL_KEYSTORE_PASSPHRASE:?set ZEROSIGNAL_KEYSTORE_PASSPHRASE}
+
+    # `docker stop` is the graceful drain (the binary is PID 1 and takes
+    # SIGTERM). The proxy's write timeout is deliberately 0, so a long stream
+    # can still be mid-generation when the drain begins — give it longer than
+    # Docker's 10s default or the stop escalates to SIGKILL and leaves the
+    # ticket open for the reconciler to sort out on the next start.
+    stop_grace_period: 60s
+
+    # The image's healthcheck (GET /healthz) applies as-is. Overriding
+    # PROXY_SERVER_LISTEN to another port means overriding it too.
+
+volumes:
+  zs-data:
