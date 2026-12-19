@@ -120,3 +120,57 @@ jobs:
 
       - name: Test with race detector
         run: go test -race ./...
+
+  # Nothing else in this repo builds the Dockerfile, so a base tag that moved, a
+  # dropped ENV or the daemon form creeping into CMD is otherwise found by a user
+  # following README's Docker section. Build only: the image is not a release
+  # artifact (releases ship the signed binaries) and this job pushes nowhere.
+  docker:
+    name: Docker image smoke test
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ci')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # The documented local entrypoint, so the Makefile target is covered too.
+      - name: Build the image
+        run: make docker IMAGE=zs-proxy:ci
+
+      # What a compile can't show: the image runs as its declared non-root user,
+      # /data takes a wallet on the encrypted file (the KeyringBackend stamp, not
+      # just the flag), and the default command serves in the foreground. The
+      # daemon form forks, leaves nothing running and exits 0, so the no-wallet
+      # refusal's non-zero exit is what pins foreground here.
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+
+          entrypoint="$(docker inspect --format '{{json .Config.Entrypoint}}' zs-proxy:ci)"
+          cmd="$(docker inspect --format '{{range .Config.Cmd}}{{.}} {{end}}' zs-proxy:ci)"
+          [[ "$entrypoint" == '["zs-proxy"]' ]] || { echo "::error::entrypoint is $entrypoint, want [\"zs-proxy\"]"; exit 1; }
+          [[ "$cmd" == 'proxy start --foreground ' ]] || { echo "::error::cmd is '$cmd', want 'proxy start --foreground'"; exit 1; }
+
+          docker run --rm zs-proxy:ci version
+
+          # A named volume on the documented path: Docker seeds it with /data's
+          # ownership, so a wallet written as uid 10001 proves the image's user
+          # and directory line up.
+          docker volume create zs-ci
+          docker run --rm -v zs-ci:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE=ci zs-proxy:ci wallet new
+          addr="$(docker run --rm -v zs-ci:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE=ci zs-proxy:ci wallet address)"
+          [[ -n "$addr" ]] || { echo '::error::the wallet has no address'; exit 1; }
+
+          # /data is the whole restart surface, so a second container must find
+          # the same wallet — and on the file backend this image stamps.
+          again="$(docker run --rm -v zs-ci:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE=ci zs-proxy:ci wallet address)"
+          [[ "$again" == "$addr" ]] || { echo "::error::wallet did not survive a second container ($again != $addr)"; exit 1; }
+          docker run --rm -v zs-ci:/data --entrypoint sh zs-proxy:ci \
+            -c 'grep -q "\"backend\": \"file\"" /data/wallet.json' \
+            || { echo '::error::wallet is not on the encrypted file backend'; exit 1; }
+
+          if docker run --rm zs-proxy:ci; then
+            echo '::error::the default command exited 0 with no wallet — it forked instead of serving in the foreground'
+            exit 1
+          fi
