@@ -227,8 +227,8 @@ zs:
   # /v1/zs/attestation from each TEE-advertising operator at registry
   # refresh time and stamps a TEEStatus (Verified + FailureTag) on the
   # operator. Routing only filters on that status when a request actually
-  # requires TEE — see require_for_models below and the per-request
-  # X-Zs-Require-TEE header.
+  # requires TEE — see require_for_models and require_enclave_for_models
+  # below, and the per-request X-Zs-Require-TEE header.
   tee:
     # verifier: which verifier IMPLEMENTATION to use — not which TEE
     # platform. The platform is read from the quote's own bytes and needs
@@ -269,6 +269,19 @@ zs:
     # require_for_models:
     #   - gpt-4o
     #   - qwen2.5-coder-32b-instruct
+
+    # require_enclave_for_models: like require_for_models, but stricter. An
+    # attested operator may still forward your prompt to a provider outside
+    # any enclave, on that provider's zero-retention promise. This list
+    # admits only operators that answer inside their own enclave. It also
+    # refuses one that forwards to another enclave it verified, such as
+    # Tinfoil. Few operators qualify, and with none a request gets 503
+    # no_tee_capacity: GET /v1/zs/operators shows tee.enclave_only: true on
+    # each one that does. A model in both lists gets this level. A tool the
+    # request lists, such as web search, still sends what it sends, and the
+    # check covers the operator's CPU enclave, not whether its GPU runs in
+    # confidential mode. Per request: X-Zs-Require-TEE: enclave.
+    require_enclave_for_models: []
 
     # The measurement allowlists. A quote's signature says "some software
     # in a real TEE asked me to sign these bytes"; only matching its

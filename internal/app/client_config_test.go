@@ -75,6 +75,7 @@ func TestClientConfigFor_ThreadsEveryField(t *testing.T) {
 	h.Privacy = new(true)
 	h.AllowPrivacyOverride = true
 	h.TEE.RequireForModels = []string{"m1", "m2"}
+	h.TEE.RequireEnclaveForModels = []string{"m3"}
 	h.TEE.TrustedComposeHashes = []string{"ab01"}
 	h.ResolvedAffinity = zs.AffinityStrict
 	h.AffinityTTL = 3 * time.Minute
@@ -111,6 +112,9 @@ func TestClientConfigFor_ThreadsEveryField(t *testing.T) {
 	if !slices.Equal(got.RequireTEEModels, []string{"m1", "m2"}) || got.TEEVerifier == nil || got.DisableTEE {
 		t.Errorf("RequireTEEModels %v, TEEVerifier %v, DisableTEE %v",
 			got.RequireTEEModels, got.TEEVerifier, got.DisableTEE)
+	}
+	if !slices.Equal(got.RequireEnclaveModels, []string{"m3"}) {
+		t.Errorf("RequireEnclaveModels %v, want [m3]", got.RequireEnclaveModels)
 	}
 	// The proxy's own verifier, not the SDK default, which would carry the
 	// same release lists and so match on everything but this pin.
