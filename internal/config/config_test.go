@@ -72,6 +72,7 @@ func clearProxyEnv(t *testing.T) {
 		"PROXY_ZS_TEE_VERIFIER",
 		"PROXY_ZS_TEE_ALLOW_STUB",
 		"PROXY_ZS_TEE_REQUIRE_FOR_MODELS",
+		"PROXY_ZS_TEE_REQUIRE_ENCLAVE_FOR_MODELS",
 		"PROXY_ZS_CONCURRENT_SLOTS",
 		"PROXY_CONFIG",
 	} {
@@ -517,6 +518,9 @@ func TestTEEConfig_DefaultsToBuiltin(t *testing.T) {
 	if len(cfg.Zs.TEE.RequireForModels) != 0 {
 		t.Errorf("default RequireForModels should be empty: %v", cfg.Zs.TEE.RequireForModels)
 	}
+	if len(cfg.Zs.TEE.RequireEnclaveForModels) != 0 {
+		t.Errorf("default RequireEnclaveForModels should be empty: %v", cfg.Zs.TEE.RequireEnclaveForModels)
+	}
 }
 
 // The rename from "nras" to "builtin" is only safe if the old value
@@ -576,6 +580,7 @@ func TestTEEConfig_EnvOverrides(t *testing.T) {
 	setValidEscrowEnv(t)
 	t.Setenv("PROXY_ZS_TEE_ALLOW_STUB", "true")
 	t.Setenv("PROXY_ZS_TEE_REQUIRE_FOR_MODELS", " gpt-4o-mini , my/model ,, ")
+	t.Setenv("PROXY_ZS_TEE_REQUIRE_ENCLAVE_FOR_MODELS", "private/model")
 
 	cfg, err := Load("/missing/cfg.yaml")
 	if err != nil {
@@ -594,6 +599,31 @@ func TestTEEConfig_EnvOverrides(t *testing.T) {
 			t.Errorf("RequireForModels[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
+	if got := cfg.Zs.TEE.RequireEnclaveForModels; len(got) != 1 || got[0] != "private/model" {
+		t.Errorf("RequireEnclaveForModels = %v, want [private/model]", got)
+	}
+}
+
+// The loader ignores a key it doesn't know, so a misspelled yaml tag would
+// drop the policy without an error.
+func TestTEEConfig_RequireListsFromYAML(t *testing.T) {
+	clearProxyEnv(t)
+	setValidEscrowEnv(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "zs:\n  tee:\n    require_for_models: [attested/model]\n    require_enclave_for_models: [private/model]\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Zs.TEE.RequireForModels; len(got) != 1 || got[0] != "attested/model" {
+		t.Errorf("RequireForModels = %v, want [attested/model]", got)
+	}
+	if got := cfg.Zs.TEE.RequireEnclaveForModels; len(got) != 1 || got[0] != "private/model" {
+		t.Errorf("RequireEnclaveForModels = %v, want [private/model]", got)
+	}
 }
 
 func TestTEEConfig_RejectsUnknownVerifier(t *testing.T) {
@@ -602,20 +632,6 @@ func TestTEEConfig_RejectsUnknownVerifier(t *testing.T) {
 	err := validate(cfg)
 	if err == nil || !strings.Contains(err.Error(), "zs.tee.verifier") {
 		t.Fatalf("want tee.verifier error, got %v", err)
-	}
-}
-
-func TestTEEConfig_IsRequiredForModel(t *testing.T) {
-	c := TEEConfig{RequireForModels: []string{"gpt-4o-mini", "claude-opus"}}
-	if !c.IsRequiredForModel("gpt-4o-mini") {
-		t.Errorf("model in list should be required")
-	}
-	if c.IsRequiredForModel("not-listed") {
-		t.Errorf("model not in list should not be required")
-	}
-	empty := TEEConfig{}
-	if empty.IsRequiredForModel("anything") {
-		t.Errorf("empty list should never require TEE")
 	}
 }
 

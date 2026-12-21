@@ -359,10 +359,15 @@ const TEEVerifierLegacyNRAS = "nras"
 // blanket policy that forces the TEE filter for every request whose
 // model id appears in the list — clients can additionally opt in
 // per-request via the X-Zs-Require-TEE header.
+//
+// RequireEnclaveForModels is the stricter policy: an attested node may still
+// forward the prompt to an upstream outside any enclave, and this admits only
+// nodes that answer in their own. A model in both lists gets this one.
 type TEEConfig struct {
-	Verifier         string   `yaml:"verifier"`
-	AllowStub        bool     `yaml:"allow_stub"`
-	RequireForModels []string `yaml:"require_for_models"`
+	Verifier                string   `yaml:"verifier"`
+	AllowStub               bool     `yaml:"allow_stub"`
+	RequireForModels        []string `yaml:"require_for_models"`
+	RequireEnclaveForModels []string `yaml:"require_enclave_for_models"`
 
 	// TrustedComposeHashes and TrustedOSImages are the known-good
 	// measurement allowlists for platforms that publish a runtime
@@ -486,18 +491,6 @@ type TEEConfig struct {
 // browser client reads the same list through the TS SDK's generated twin.
 func defaultTrustedOSImages() []string {
 	return attest.TrustedDstackOSImages()
-}
-
-// IsRequiredForModel reports whether the blanket TEE-required policy
-// covers this model. Case-sensitive — model ids on the wire are
-// already canonicalized by the time they reach dispatch.
-func (c TEEConfig) IsRequiredForModel(model string) bool {
-	for _, m := range c.RequireForModels {
-		if m == model {
-			return true
-		}
-	}
-	return false
 }
 
 func defaults() *Config {
@@ -789,17 +782,24 @@ func applyEnv(cfg *Config) {
 		}
 	}
 	if v, ok := os.LookupEnv("PROXY_ZS_TEE_REQUIRE_FOR_MODELS"); ok {
-		// Comma-separated. Empty entries dropped so PROXY_..._MODELS=""
-		// resets to the empty list rather than [""].
-		parts := strings.Split(v, ",")
-		out := parts[:0]
-		for _, p := range parts {
-			if t := strings.TrimSpace(p); t != "" {
-				out = append(out, t)
-			}
-		}
-		cfg.Zs.TEE.RequireForModels = out
+		cfg.Zs.TEE.RequireForModels = splitModels(v)
 	}
+	if v, ok := os.LookupEnv("PROXY_ZS_TEE_REQUIRE_ENCLAVE_FOR_MODELS"); ok {
+		cfg.Zs.TEE.RequireEnclaveForModels = splitModels(v)
+	}
+}
+
+// splitModels reads a comma-separated model list. Empty entries are dropped so
+// setting the variable to "" resets the list to empty rather than to [""].
+func splitModels(v string) []string {
+	parts := strings.Split(v, ",")
+	out := parts[:0]
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func lookupDuration(key string) (time.Duration, bool) {

@@ -255,6 +255,10 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) error {
 		log.Info("zs.tee.require_for_models active — these models route only to attested operators",
 			slog.Any("models", cfg.Zs.TEE.RequireForModels))
 	}
+	if len(cfg.Zs.TEE.RequireEnclaveForModels) > 0 {
+		log.Info("zs.tee.require_enclave_for_models active — these models route only to attested operators that answer in their own enclave",
+			slog.Any("models", cfg.Zs.TEE.RequireEnclaveForModels))
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -497,6 +501,7 @@ func DoctorConfig(cfg *config.Config, log *slog.Logger) zs.Config {
 		Privacy:              privacyMode(h.Privacy),
 		AllowPrivacyOverride: h.AllowPrivacyOverride,
 		RequireTEEModels:     h.TEE.RequireForModels,
+		RequireEnclaveModels: h.TEE.RequireEnclaveForModels,
 		TEEVerifier:          verifier,
 		DisableTEE:           verifier == nil,
 		Affinity:             zs.Affinity{Policy: h.ResolvedAffinity, TTL: h.AffinityTTL, Max: h.AffinityMax},
