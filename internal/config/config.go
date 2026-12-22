@@ -362,7 +362,8 @@ const TEEVerifierLegacyNRAS = "nras"
 //
 // RequireEnclaveForModels is the stricter policy: an attested node may still
 // forward the prompt to an upstream outside any enclave, and this admits only
-// nodes that answer in their own. A model in both lists gets this one.
+// nodes that answer in their own or seal it to a model enclave they appraised.
+// A model in both lists gets this one.
 type TEEConfig struct {
 	Verifier                string   `yaml:"verifier"`
 	AllowStub               bool     `yaml:"allow_stub"`
@@ -411,7 +412,7 @@ type TEEConfig struct {
 	// recognized dstack pre-launch scripts — the ~17KB of bash Phala runs
 	// as root before the container starts.
 	//
-	// IT EXISTS BECAUSE THIS ONE REFERENCE IS NOT OURS TO SCHEDULE. The
+	// IT EXISTS BECAUSE THIS REFERENCE IS NOT OURS TO SCHEDULE. The
 	// script is not in the `phala` CLI (verified against phala@1.1.21); the
 	// Phala Cloud API injects it server-side at deploy time, so its digest
 	// moves whenever Phala edits their template — no version, no release
@@ -432,6 +433,14 @@ type TEEConfig struct {
 	// the script first — `curl -s <node>/v1/zs/attestation` carries the
 	// document it hashes.
 	TrustedPreLaunchDigests []string `yaml:"trusted_pre_launch_digests"`
+
+	// TrustedInitScriptDigests is TrustedPreLaunchDigests for dstack 0.6's
+	// init_script, the root hook that runs before it. Phala's API adds one
+	// on its own schedule too, whenever a CVM is deployed or updated, and
+	// everything said above holds: empty means the built-in list, setting it
+	// replaces that list, and a digest is only as good as the reading of the
+	// script behind it.
+	TrustedInitScriptDigests []string `yaml:"trusted_init_script_digests"`
 
 	// TrustedComposeSkeletons and TrustedNodeImages are the per-RELEASE
 	// half of the compose check: which published zs-node deployment

@@ -273,14 +273,16 @@ zs:
     # require_enclave_for_models: like require_for_models, but stricter. An
     # attested operator may still forward your prompt to a provider outside
     # any enclave, on that provider's zero-retention promise. This list
-    # admits only operators that answer inside their own enclave. It also
-    # refuses one that forwards to another enclave it verified, such as
-    # Tinfoil. Few operators qualify, and with none a request gets 503
-    # no_tee_capacity: GET /v1/zs/operators shows tee.enclave_only: true on
-    # each one that does. A model in both lists gets this level. A tool the
-    # request lists, such as web search, still sends what it sends, and the
-    # check covers the operator's CPU enclave, not whether its GPU runs in
-    # confidential mode. Per request: X-Zs-Require-TEE: enclave.
+    # admits only operators where nothing outside an attested enclave reads
+    # the prompt to answer it: ones that run the model in their own enclave,
+    # and ones that seal each prompt to a model enclave they checked
+    # themselves (tinfoil-gateway/v1). Few operators qualify, and with none
+    # a request gets 503 no_tee_capacity: GET /v1/zs/operators shows
+    # tee.enclave_only: true on each one that does. A model in both lists
+    # gets this level. A tool the request lists, such as web search, still
+    # sends what it sends. For an operator that runs the model itself, the
+    # check covers its CPU enclave, not whether its GPU runs in confidential
+    # mode. Per request: X-Zs-Require-TEE: enclave.
     require_enclave_for_models: []
 
     # The measurement allowlists. A quote's signature says "some software
@@ -337,7 +339,7 @@ zs:
     # A BLESSED HASH IS NO LONGER THE WHOLE STORY. Since proto 9.6 a node
     # also publishes the app-compose PREIMAGE, and the proxy checks its
     # CONTENT against rules shared with the browser client: the env names
-    # it declares must be secrets only, its root boot hook must be one we
+    # it declares must be secrets only, its root boot hooks must be ones we
     # recognize, and it must not install an operator-held SSH key. So a
     # node whose hash you pasted above can still be refused — deliberately,
     # since that is the case a hash allowlist cannot see. When it happens
@@ -351,18 +353,23 @@ zs:
     # otherwise skip every content rule — cheaper than substituting a
     # document, which is the attack the hash gate exists to catch.
     #
-    # trusted_pre_launch_digests is the escape hatch for the one rule whose
-    # reference is not ours to schedule. The ~17KB root boot script is
-    # injected by the Phala Cloud API at deploy time — it is not in the
-    # phala CLI — so its digest moves whenever Phala edits their template,
-    # with no version to track. If honest nodes start failing on
-    # pre_launch_script, read the script out of the published document,
-    # satisfy yourself about what it does, and list its digest here. Empty
-    # means "use the built-in list", not "accept anything"; setting it
-    # REPLACES the built-in one.
+    # trusted_pre_launch_digests and trusted_init_script_digests are the
+    # escape hatches for the two rules whose reference is not ours to
+    # schedule. Both name scripts that run as root when a node boots: the
+    # ~17KB pre-launch script, and the init script that runs before it. The
+    # Phala Cloud API adds them when a node is deployed or updated — neither
+    # is in the phala CLI — so a digest moves whenever Phala edits its
+    # template, with no version to track. If honest nodes start failing on
+    # pre_launch_script or init_script, read the script out of the published
+    # document (`zs-proxy tee inspect` prints each one's digest), satisfy
+    # yourself about what it does, and list its digest under the matching
+    # key. Empty means "use the built-in list", not "accept anything";
+    # setting one REPLACES that built-in list.
     #
     # trusted_pre_launch_digests:
     #   - "<64-hex sha256 of a pre-launch script you have read>"
+    # trusted_init_script_digests:
+    #   - "<64-hex sha256 of an init script you have read>"
     #
     # THE RELEASE LISTS — the check that makes everything above mean
     # "runs software we recognize" rather than "nothing structurally

@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -459,6 +460,84 @@ func TestTeeInspect_FileModeSaysItVerifiedNothing(t *testing.T) {
 	}
 	if strings.Contains(jsonOut, "quote_readable") || strings.Contains(jsonOut, "aux_binding_present") {
 		t.Errorf("file mode --json reports on a quote it never had:\n%s", jsonOut)
+	}
+}
+
+// TestTeeInspect_ReportsEveryInitScript: a payer refuses a node over any one of
+// its init scripts, and the digest printed here is what
+// trusted_init_script_digests takes. dstack accepts a single script or a list,
+// so reading only the first shape would report "none" for a node being refused.
+func TestTeeInspect_ReportsEveryInitScript(t *testing.T) {
+	const (
+		digestA = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb" // sha256("a")
+		digestB = "3b64db95cb55c763391c707108489ae18b4112d783300de38e033b4c98c3deaf" // sha256("bb")
+	)
+	cases := []struct {
+		name, value string
+		want        []teeScript
+		violations  int
+	}{
+		{"absent", ``, nil, 0},
+		{"null", `null`, nil, 0},
+		{"empty", `""`, nil, 0},
+		{"one script", `"a"`, []teeScript{{1, digestA}}, 1},
+		{"a list, with an empty entry", `["a","","bb"]`, []teeScript{{1, digestA}, {2, digestB}}, 2},
+		{"a list with a null", `["a",null]`, nil, 1},
+		{"neither", `{"a":1}`, nil, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(teeProbeAppCompose(t)), &doc); err != nil {
+				t.Fatal(err)
+			}
+			delete(doc, "init_script")
+			if tc.value != "" {
+				doc["init_script"] = json.RawMessage(tc.value)
+			}
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := writeTeeTempFile(t, "app-compose.json", string(raw))
+
+			out, err := runTeeInspect(t, "--file", path, "--json")
+			if err != nil {
+				t.Fatalf("tee inspect --json: %v\n%s", err, out)
+			}
+			var rep struct {
+				InitScripts []teeScript `json:"init_scripts"`
+			}
+			if err := json.Unmarshal([]byte(out), &rep); err != nil {
+				t.Fatalf("--json did not emit JSON: %v\n%s", err, out)
+			}
+			if !slices.Equal(rep.InitScripts, tc.want) {
+				t.Errorf("init_scripts = %v, want %v", rep.InitScripts, tc.want)
+			}
+
+			text, err := runTeeInspect(t, "--file", path)
+			if err != nil {
+				t.Fatalf("tee inspect: %v\n%s", err, text)
+			}
+			_, section, ok := strings.Cut(text, "\ninit_script\n")
+			if !ok {
+				t.Fatalf("no init_script section:\n%s", text)
+			}
+			section, _, _ = strings.Cut(section, "\npre_launch_script\n")
+			if got := strings.Contains(section, "none"); got != (len(tc.want) == 0) {
+				t.Errorf("section says none = %t with %d scripts:\n%s", got, len(tc.want), section)
+			}
+			for _, s := range tc.want {
+				if !strings.Contains(section, fmt.Sprintf("%d bytes, sha256 %s", s.Bytes, s.SHA256)) {
+					t.Errorf("section does not name %s:\n%s", s.SHA256, section)
+				}
+			}
+			// The report's own reading must not stand in for the policy's: a
+			// value it cannot read still has to show up as a refusal.
+			if got := strings.Count(text, "  "+string(attest.ViolationInitScript)+": "); got != tc.violations {
+				t.Errorf("%d init_script violations reported, want %d:\n%s", got, tc.violations, text)
+			}
+		})
 	}
 }
 
@@ -1313,7 +1392,11 @@ func teeCaptureWithAux(t *testing.T, models []inject.ModelEntry) inject.TEEEvide
 	if err != nil {
 		t.Fatalf("HPosture: %v", err)
 	}
-	aux := attest.AuxBinding(1, hApp, hPosture, nil)
+	hUpstream, err := attest.HUpstream(b.UpstreamAttestation)
+	if err != nil {
+		t.Fatalf("HUpstream: %v", err)
+	}
+	aux := attest.AuxBinding(1, hApp, hPosture, hUpstream, nil)
 	rd, ok := attest.QuoteReportData(quote)
 	if !ok {
 		t.Fatal("capture has no report_data")
@@ -1438,6 +1521,20 @@ func TestTeeInspect_AttestedModelSection(t *testing.T) {
 		}
 		if strings.Contains(out, "pre-9.9 shape") {
 			t.Errorf("a 9.9 node attesting an empty catalog was reported as predating 9.9:\n%s", out)
+		}
+	})
+
+	// An operator runs this to learn why payers refuse a node whose report is
+	// clean, and a version gap is a reason the report can't see.
+	t.Run("a populated upper half names the version that changed it", func(t *testing.T) {
+		for name, m := range map[string][]inject.ModelEntry{"models": models, "no models": nil} {
+			out, err := runTeeInspect(t, teeCaptureNode(t, teeCaptureWithAux(t, m)).URL)
+			if err != nil {
+				t.Fatalf("%s: tee inspect: %v\n%s", name, err, out)
+			}
+			if !strings.Contains(out, "Proto 9.15 changed") || !strings.Contains(out, "aux_binding_mismatch") {
+				t.Errorf("%s: the report does not say which version payers and node must share:\n%s", name, out)
+			}
 		}
 	})
 
