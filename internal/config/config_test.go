@@ -626,6 +626,28 @@ func TestTEEConfig_RequireListsFromYAML(t *testing.T) {
 	}
 }
 
+// Same hazard: a dropped digest list leaves the built-in one in force, so the
+// node the payer just approved stays refused with nothing to say why.
+func TestTEEConfig_BootScriptListsFromYAML(t *testing.T) {
+	clearProxyEnv(t)
+	setValidEscrowEnv(t)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "zs:\n  tee:\n    trusted_pre_launch_digests: [aa11]\n    trusted_init_script_digests: [bb22]\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Zs.TEE.TrustedPreLaunchDigests; len(got) != 1 || got[0] != "aa11" {
+		t.Errorf("TrustedPreLaunchDigests = %v, want [aa11]", got)
+	}
+	if got := cfg.Zs.TEE.TrustedInitScriptDigests; len(got) != 1 || got[0] != "bb22" {
+		t.Errorf("TrustedInitScriptDigests = %v, want [bb22]", got)
+	}
+}
+
 func TestTEEConfig_RejectsUnknownVerifier(t *testing.T) {
 	cfg := baseValidConfig(t)
 	cfg.Zs.TEE.Verifier = "bogus"

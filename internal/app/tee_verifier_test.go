@@ -71,10 +71,46 @@ func TestBuildTEEVerifier_CarriesTheAllowlists(t *testing.T) {
 		t.Errorf("PreLaunchScriptDigests = %v, want the built-in %v",
 			v.ComposePolicy.PreLaunchScriptDigests, attest.PhalaPreLaunchDigests())
 	}
+	if !slices.Equal(v.ComposePolicy.InitScriptDigests, attest.PhalaInitScriptDigests()) {
+		t.Errorf("InitScriptDigests = %v, want the built-in %v",
+			v.ComposePolicy.InitScriptDigests, attest.PhalaInitScriptDigests())
+	}
 }
 
-// TestBuildTEEVerifier_PreLaunchOverride covers the one reference an operator
-// can replace, and the reason it exists rather than being a hardcoded list.
+// TestBuildTEEVerifier_InitScriptOverride: the init script's list is replaced
+// like the pre-launch one's, and neither override reaches the other's list. The
+// two scripts run as root at different points, so a digest read as one must not
+// admit a node running it as the other.
+func TestBuildTEEVerifier_InitScriptOverride(t *testing.T) {
+	mine := []string{"dd44"}
+	build := func(cfg config.TEEConfig) attest.ComposePolicy {
+		t.Helper()
+		v, ok := buildTEEVerifier(cfg, quietLogger()).(*tee.BundleVerifier)
+		if !ok {
+			t.Fatal("buildTEEVerifier did not return an *BundleVerifier")
+		}
+		return v.ComposePolicy
+	}
+
+	p := build(config.TEEConfig{TrustedInitScriptDigests: mine})
+	if !slices.Equal(p.InitScriptDigests, mine) {
+		t.Errorf("InitScriptDigests = %v, want exactly %v", p.InitScriptDigests, mine)
+	}
+	if !slices.Equal(p.PreLaunchScriptDigests, attest.PhalaPreLaunchDigests()) {
+		t.Errorf("the init script override changed PreLaunchScriptDigests to %v", p.PreLaunchScriptDigests)
+	}
+	if !p.EnforceEnvAllowlist {
+		t.Error("overriding the init script list dropped the env allowlist")
+	}
+
+	p = build(config.TEEConfig{TrustedPreLaunchDigests: mine})
+	if !slices.Equal(p.InitScriptDigests, attest.PhalaInitScriptDigests()) {
+		t.Errorf("the pre-launch override changed InitScriptDigests to %v", p.InitScriptDigests)
+	}
+}
+
+// TestBuildTEEVerifier_PreLaunchOverride covers a reference an operator can
+// replace, and the reason it exists rather than being a hardcoded list.
 //
 // The dstack pre-launch script is injected by the Phala Cloud API at deploy
 // time — it is not in the CLI — so its digest moves on Phala's schedule with

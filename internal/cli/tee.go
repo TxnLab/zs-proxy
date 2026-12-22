@@ -227,6 +227,9 @@ type teeReport struct {
 
 	PreLaunchBytes  int    `json:"pre_launch_script_bytes"`
 	PreLaunchDigest string `json:"pre_launch_script_sha256,omitempty"`
+	// InitScripts are dstack 0.6's earlier root boot hooks, in the order they
+	// run. A document can carry several.
+	InitScripts []teeScript `json:"init_scripts,omitempty"`
 
 	AllowedEnvs      []string `json:"allowed_envs,omitempty"`
 	Features         []string `json:"features,omitempty"`
@@ -398,6 +401,14 @@ func (r teeReport) writeText(w io.Writer) {
 		return
 	}
 
+	fmt.Fprintln(w, "\ninit_script")
+	if len(r.InitScripts) == 0 {
+		fmt.Fprintln(w, "  none")
+	}
+	for _, s := range r.InitScripts {
+		fmt.Fprintf(w, "  %d bytes, sha256 %s\n", s.Bytes, s.SHA256)
+	}
+
 	fmt.Fprintln(w, "\npre_launch_script")
 	if r.PreLaunchDigest == "" {
 		fmt.Fprintln(w, "  none")
@@ -510,14 +521,19 @@ func auxStateNote(r teeReport) string {
 	case empty:
 		return "An empty list means the node claims to serve no models, which is normal " +
 			"until its catalog loads after boot. This run cannot tell that from a node " +
-			"withholding its catalog. A node older than proto 9.10 with an empty list is " +
-			"refused by 9.10 payers as happ_preimage_missing."
+			"withholding its catalog. " + auxVersionNote
 	default:
-		return "report_data's upper 32 bytes are populated. This run does not recompute them; " +
-			"a node older than proto 9.10 binds a different preimage, which payers on 9.10 " +
-			"or later refuse as aux_binding_mismatch."
+		return "report_data's upper 32 bytes are populated. This run does not recompute them. " +
+			auxVersionNote
 	}
 }
+
+// auxVersionNote is why a healthy report can sit beside a refusal: what the
+// upper half covers changed with proto 9.15, and nothing printed here shows
+// which form a node used.
+const auxVersionNote = "Proto 9.15 changed what report_data's upper 32 bytes cover, so 9.15 payers, " +
+	"this proxy included, refuse an older node, and older payers refuse a 9.15 node, as " +
+	"aux_binding_mismatch."
 
 func sourceNote(s string) string {
 	if s == "" {
@@ -978,9 +994,40 @@ func (r *teeReport) fillFromDocument(raw string, measurements map[string]string,
 		r.PreLaunchBytes = len(doc.PreLaunchScript)
 		r.PreLaunchDigest = hex.EncodeToString(sum[:])
 	}
+	r.InitScripts = teeInitScripts(doc.InitScript)
 	r.AllowedEnvs = doc.AllowedEnvs
 	r.Features = doc.Features
 	r.StorageFS = doc.StorageFS
 	lkp := doc.LocalKeyProvide
 	r.LocalKeyProvider = &lkp
+}
+
+// teeScript names one root boot hook by what a payer checks.
+type teeScript struct {
+	Bytes  int    `json:"bytes"`
+	SHA256 string `json:"sha256"`
+}
+
+// teeInitScripts reads init_script, which dstack accepts as one script or a
+// list of them. A value that is neither yields nothing here, because the policy
+// already reports it as a violation, and a digest printed beside that would
+// read as one that trusting could clear. The pointers are for a null in the
+// list, which the policy refuses and a plain string would read as empty.
+func teeInitScripts(raw json.RawMessage) []teeScript {
+	var scripts []*string
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		scripts = []*string{&one}
+	} else if json.Unmarshal(raw, &scripts) != nil || slices.Contains(scripts, nil) {
+		return nil
+	}
+	var out []teeScript
+	for _, s := range scripts {
+		if *s == "" {
+			continue
+		}
+		sum := sha256.Sum256([]byte(*s))
+		out = append(out, teeScript{Bytes: len(*s), SHA256: hex.EncodeToString(sum[:])})
+	}
+	return out
 }

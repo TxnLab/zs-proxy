@@ -14,8 +14,8 @@ import (
 )
 
 // ComposePolicyFromTEEConfig builds the compose content policy this proxy
-// enforces: the shared rules from the protocol module, with the three
-// reference lists an operator may supply layered on.
+// enforces: the shared rules from the protocol module, with the reference
+// lists an operator may supply layered on.
 //
 // The base is the SHARED policy, not a rule set assembled here — the proxy and
 // the browser client have to reach the same verdict on the same document, and
@@ -34,18 +34,25 @@ func ComposePolicyFromTEEConfig(cfg config.TEEConfig, log *slog.Logger) attest.C
 	}
 	policy := attest.ZeroSignalComposePolicy()
 
-	// The one reference an operator can override, because it is the one Phala
-	// controls rather than us: the pre-launch script is injected server-side
-	// at deploy time, so its digest moves with no version to track, and the
-	// rule is unconditional. Without this an operator meeting that change
-	// waits for a zs-proxy release while every new node reads as compromised.
-	// Replaces rather than appends — an operator naming a set is naming THE
-	// set, and silently keeping ours would make "I removed that digest" a lie.
+	// The references Phala controls rather than us: its API adds the
+	// pre-launch script and the init script when a CVM is deployed or updated,
+	// so their digests move with no version to track, and both rules are
+	// unconditional. Without these an operator meeting that change waits for a
+	// zs-proxy release while every new node reads as compromised. Each replaces
+	// its own list rather than appending — an operator naming a set is naming
+	// THE set, and silently keeping ours would make "I removed that digest" a
+	// lie.
 	if len(cfg.TrustedPreLaunchDigests) > 0 {
 		policy.PreLaunchScriptDigests = cfg.TrustedPreLaunchDigests
 		log.Warn("zs.tee.trusted_pre_launch_digests overrides the built-in list; "+
-			"the node's root boot hook is checked against YOUR digests only",
+			"the node's pre-launch script is checked against YOUR digests only",
 			slog.Int("count", len(cfg.TrustedPreLaunchDigests)))
+	}
+	if len(cfg.TrustedInitScriptDigests) > 0 {
+		policy.InitScriptDigests = cfg.TrustedInitScriptDigests
+		log.Warn("zs.tee.trusted_init_script_digests overrides the built-in list; "+
+			"the node's init scripts are checked against YOUR digests only",
+			slog.Int("count", len(cfg.TrustedInitScriptDigests)))
 	}
 
 	// The per-RELEASE half: which deployment shapes and which images count as

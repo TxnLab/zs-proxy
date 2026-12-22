@@ -256,7 +256,7 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) error {
 			slog.Any("models", cfg.Zs.TEE.RequireForModels))
 	}
 	if len(cfg.Zs.TEE.RequireEnclaveForModels) > 0 {
-		log.Info("zs.tee.require_enclave_for_models active — these models route only to attested operators that answer in their own enclave",
+		log.Info("zs.tee.require_enclave_for_models active — these models route only to attested operators that answer in an enclave: their own, or a model enclave they checked and seal prompts to",
 			slog.Any("models", cfg.Zs.TEE.RequireEnclaveForModels))
 	}
 
