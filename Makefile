@@ -17,6 +17,11 @@ VERSION_LDFLAGS := \
 	-X github.com/TxnLab/zs-proxy/internal/build.Version=$(VERSION) \
 	-X github.com/TxnLab/zs-proxy/internal/build.Commit=$(COMMIT)
 
+# Container image tag for `make docker` (the Dockerfile stamps VERSION/COMMIT
+# itself). The image is not a release artifact — releases ship the signed
+# binaries; see README "Docker".
+IMAGE ?= zs-proxy:$(VERSION)
+
 # Release archives build on the newest patch of go.mod's Go minor, not on
 # whatever Go the releaser has installed: go.mod's directive is only a minimum.
 # scripts/release-toolchain.sh resolves it, and goreleaser runs under that
@@ -32,13 +37,18 @@ MACOS_SIGN_IDENTITY ?=
 NOTARY_PROFILE ?= zerosignal-notary
 ARTIFACT       ?= $(wildcard dist/zs-proxy_*_darwin_all.tar.gz)
 
-.PHONY: build zs-proxy signed dev-cert lint-sh \
+.PHONY: build zs-proxy signed docker dev-cert lint-sh \
         notary-setup notarize release-notes release release-snapshot release-check clean
 
 # Native dev build of the zs-proxy CLI. No version/KeyringBackend stamp, so
 # the wallet uses the encrypted-file backend (no macOS Keychain auth prompts).
 zs-proxy: | $(OUT_DIR)
 	CGO_ENABLED=1 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(OUT_DIR)/zs-proxy .
+
+# Container image for the payer, built from this checkout (Dockerfile).
+# Cross-arch: docker buildx build --platform linux/amd64,linux/arm64 -t $(IMAGE) .
+docker:
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t $(IMAGE) .
 
 # Signed local build: stamps version + KeyringBackend=os (OS keychain) and
 # code-signs with MACOS_SIGN_IDENTITY. Run `make dev-cert` once to create a

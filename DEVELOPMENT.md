@@ -344,6 +344,40 @@ as a release asset (`release.extra_files`), so the copy in this tree is the only
 exists. `scripts/install_test.go` runs it against a fake release under every shell on the
 box; `make lint-sh` and CI shellcheck it.
 
+### Container image
+
+`Dockerfile` builds the payer for linux/amd64 and linux/arm64 (cross-compiled from the
+builder's arch — linux is pure Go, so CGO stays off) onto Alpine, runs as an unprivileged
+user, and installs `ca-certificates` for the HTTPS the proxy makes. `make docker` is the
+local shortcut; `docker-compose.example.yaml` is a runnable stack. The image is not a
+release artifact — releases ship the signed binaries. CI's `docker` job builds and
+smoke-tests it (entrypoint/CMD, a non-root wallet on the volume, the foreground refusal);
+nothing pushes it. A multi-arch `buildx` build needs
+QEMU/binfmt registered, since the runtime stage's `apk add` is foreign-arch shell code
+(Docker Desktop registers it; CI needs `docker/setup-qemu-action`).
+
+- **The build stamps `internal/build.KeyringBackend=file`.** A container has no Secret
+  Service, so a wallet created there belongs on the encrypted file, and
+  `ZEROSIGNAL_KEYSTORE_PASSPHRASE` is what opens it. A `wallet.json` copied in from a release
+  install still records `os` and needs `ZEROSIGNAL_KEYRING_BACKEND=file` to move.
+- **`ZEROSIGNAL_HOME=/data` is the volume**, which holds everything a restart needs (wallet,
+  spend tally and its locks, ticket journal, operator catalog, TEE cache, `config.yaml`) and
+  nothing else. One container per volume, since the tally and journal are lock-guarded files.
+- **The entrypoint is the binary; the default command is `proxy start --foreground`.** The
+  daemon form would fork and leave nothing in the foreground, and a container has neither an
+  installed OS service nor an OS keychain for the lifecycle commands to route to, so
+  `install-service` and `proxy stop` are not part of this story: SIGTERM is.
+- **`PROXY_SERVER_LISTEN=0.0.0.0:9376`**, because a container is reached through a published
+  port. The docs and the compose example publish it to the host's loopback only — the HTTP
+  surface is unauthenticated and this process signs the payer's spend. It also outranks a
+  `server.listen` in the volume's `config.yaml`, because env is applied after the file, so that
+  is the variable to change the bind address with. The image healthcheck probes
+  `127.0.0.1:9376/healthz`, so a changed port needs a changed healthcheck too.
+- **`.dockerignore` excludes `go.work` / `go.work.sum`**, for the reason `.goreleaser.yaml`
+  sets `GOWORK=off`: a workspace `use` overrides the `go.mod` require, so an image built in
+  one would carry protocol source from the builder's disk rather than the pinned module.
+
+
 ## A second proxy on one machine
 
 `ZEROSIGNAL_HOME=<dir>` moves the wallet, config, journals, spend tally, pidfile and logs into
