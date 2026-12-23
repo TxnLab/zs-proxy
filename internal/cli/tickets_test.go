@@ -562,7 +562,7 @@ func TestPostResolutionRefusesWhatRecoverableSkips(t *testing.T) {
 				}
 			}()
 			_, err := postResolution(context.Background(), nil,
-				ticketView{verdict: v, rec: &escrow.TicketRecord{}}, nil, "")
+				ticketView{verdict: v, rec: &escrow.TicketRecord{}}, nil, "", nil)
 			if err == nil || !strings.Contains(err.Error(), "not actionable") {
 				t.Fatalf("postResolution(%v) = %v, want a \"not actionable\" refusal", v, err)
 			}

@@ -41,6 +41,9 @@ const healthWait = 12 * time.Second
 // foreground / service-managed runs, which disables the POST /shutdown route.
 const envShutdownToken = "ZEROSIGNAL_SHUTDOWN_TOKEN"
 
+// spawnDaemon is a var so a test can stop daemonize short of a real child.
+var spawnDaemon = daemon.Spawn
+
 // daemonize backgrounds the proxy: it does the interactive setup (wallet
 // bootstrap, funding preflight, keychain unlock) here on the parent's TTY —
 // the detached child has no terminal — then re-execs itself with --foreground
@@ -73,8 +76,12 @@ func (f *proxyFlags) daemonize(cmd *cobra.Command) error {
 	// Validate the wallet actually loads before backgrounding, so a wrong
 	// passphrase / denied keychain surfaces on the TTY instead of being buried
 	// in the daemon log.
-	if _, err := payerKeyOptions(cmd.Context(), cfg); err != nil {
+	keys, err := payerKeyOptions(cmd.Context(), cfg)
+	if err != nil {
 		return keyringHint(err)
+	}
+	if onGrant(cfg) {
+		warnIfGrantRefuses(cmd.Context(), cmd.ErrOrStderr(), cfg, keys)
 	}
 
 	exe, err := os.Executable()
@@ -98,7 +105,7 @@ func (f *proxyFlags) daemonize(cmd *cobra.Command) error {
 		return fmt.Errorf("set shutdown token env: %w", err)
 	}
 
-	pid, err := daemon.Spawn(exe, f.childArgs(), logPath)
+	pid, err := spawnDaemon(exe, f.childArgs(), logPath)
 	if err != nil {
 		return err
 	}

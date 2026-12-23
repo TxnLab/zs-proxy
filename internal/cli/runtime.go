@@ -28,14 +28,14 @@ import (
 // runtimeEnv bundles the resolved config + wallet + algod client + USDC asset
 // id that the wallet-facing commands (status/doctor/fund) share.
 type runtimeEnv struct {
-	cfg  *config.Config
-	meta wallet.Metadata
-	algc *algodsdk.Client
-	usdc uint64
+	cfg   *config.Config
+	payer string
+	algc  *algodsdk.Client
+	usdc  uint64
 }
 
-// openRuntime resolves config, requires a wallet, dials algod, and resolves
-// the USDC asset id the escrow contract uses (on-chain).
+// openRuntime resolves config, requires a payer (payerAddr), dials algod, and
+// resolves the USDC asset id the escrow contract uses (on-chain).
 func (f *proxyFlags) openRuntime(ctx context.Context) (*runtimeEnv, error) {
 	cfg, err := f.resolveConfig()
 	if err != nil {
@@ -46,12 +46,9 @@ func (f *proxyFlags) openRuntime(ctx context.Context) (*runtimeEnv, error) {
 	if cfg.OnSolana() {
 		return nil, fmt.Errorf("this command reads the Algorand rail, and %s is a Solana network", cfg.NetworkName())
 	}
-	if !wallet.DefaultExists() {
-		return nil, errors.New("no wallet yet — run `zs-proxy wallet login`, `zs-proxy wallet import`, or `zs-proxy wallet new`")
-	}
 	// The address alone, so a wallet whose backend does not open in this
 	// session (a desktop keyring over SSH) can still be inspected and funded.
-	meta, err := wallet.DefaultMetadata()
+	payer, err := payerAddr(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +60,7 @@ func (f *proxyFlags) openRuntime(ctx context.Context) (*runtimeEnv, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read USDC asset id from escrow contract: %w", err)
 	}
-	return &runtimeEnv{cfg: cfg, meta: meta, algc: c, usdc: usdc}, nil
+	return &runtimeEnv{cfg: cfg, payer: payer, algc: c, usdc: usdc}, nil
 }
 
 // escrowUSDCAssetID returns the USDC ASA the ZeroSignalEscrow contract is configured
@@ -107,13 +104,13 @@ func buildDepositWallet(ctx context.Context, rt *runtimeEnv, ks *keystore.KeySto
 	if err != nil {
 		return nil, err
 	}
-	if err := ec.RefreshConfig(ctx, rt.meta.Address); err != nil {
+	if err := ec.RefreshConfig(ctx, rt.payer); err != nil {
 		return nil, err
 	}
 	return zs.NewWallet(zs.WalletConfig{
 		Escrow:       ec,
 		Keystore:     ks,
-		PayerAddr:    rt.meta.Address,
+		PayerAddr:    rt.payer,
 		DepositSlots: rt.cfg.Zs.ConcurrentSlots,
 	})
 }

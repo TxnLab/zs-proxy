@@ -148,6 +148,21 @@ zs:
   #proxy_payer_addr: "ALGORAND58CHARADDRESS..."    # optional with one mnemonic; required with multiple
   #settlement_grace: "60s"                         # informational — contract enforces canonical
 
+  # Paying from a spending grant instead of a wallet, for a CI job, a server
+  # or any other agent. The grant's owner funds the grant and lists the
+  # agent's address on it with its own limits; the loaded mnemonic is that
+  # agent's key, which needs no USDC, no ALGO or SOL and no ticket pool.
+  # grant_id is the grant's number on Algorand and its address on Solana
+  # (env PROXY_ZS_GRANT_ID). concurrent_slots, fund, slots, withdraw and
+  # close-deposit are for a wallet's own funds and don't apply.
+  #grant_id: "42"
+  # Another loaded key, which pays the network fee when the agent disputes a
+  # receipt or refunds a ticket itself (env PROXY_ZS_FEE_PAYER_ADDR). Without
+  # one, an agent that holds no ALGO or SOL disputes nothing, and leaves a
+  # stuck ticket to the node or the grant's owner. With two mnemonics loaded,
+  # proxy_payer_addr must name the agent's.
+  #fee_payer_addr: "ALGORAND58CHARADDRESS..."
+
   # How many escrow tickets this payer can hold open at once — raise it if
   # you run a lot of requests in parallel (several agents, wide tool fan-out).
   # The mechanism is funding, not a limiter: each ticket box needs a

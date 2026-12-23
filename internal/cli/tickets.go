@@ -21,7 +21,10 @@ import (
 	"github.com/TxnLab/zerosignal/go/algo"
 	protoalgod "github.com/TxnLab/zerosignal/go/algod"
 	"github.com/TxnLab/zerosignal/go/escrow"
+	"github.com/TxnLab/zerosignal/go/zs"
 
+	"github.com/TxnLab/zs-proxy/internal/account"
+	"github.com/TxnLab/zs-proxy/internal/app"
 	"github.com/TxnLab/zs-proxy/internal/config"
 )
 
@@ -111,8 +114,10 @@ func newTicketsCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if ps, perr := e.pool(cmd.Context()); perr == nil {
-					st.counted = &ps.OpenTickets
+				if !onGrant(e.cfg) || len(solanaWalletTickets(st.views)) > 0 {
+					if ps, perr := e.pool(cmd.Context()); perr == nil {
+						st.counted = &ps.OpenTickets
+					}
 				}
 				return printSolanaTicketList(cmd.OutOrStdout(), st)
 			}
@@ -120,7 +125,7 @@ func newTicketsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pt, err := loadPayerTickets(cmd.Context(), rt.cfg, rt.meta.Address)
+			pt, err := loadPayerTickets(cmd.Context(), rt.cfg, rt.payer)
 			if err != nil {
 				return err
 			}
@@ -183,7 +188,7 @@ func newTicketsGetCmd() *cobra.Command {
 			}
 			printTicketDetail(cmd.OutOrStdout(), ticketView{
 				idB64: idB64, idRaw: idRaw, rec: rec, verdict: escrow.Classify(rec, time.Now()),
-			}, rt.meta.Address)
+			}, rt.payer)
 			return nil
 		},
 	}
@@ -200,7 +205,8 @@ func newTicketsRecoverCmd() *cobra.Command {
 		Long: "Resolves tickets whose settlement never landed, by posting whichever call the\n" +
 			"contract allows — both are permissionless:\n\n" +
 			"  refundInactive  past-deadline ticket with no operator claim; returns the full\n" +
-			"                  locked amount to this wallet.\n" +
+			"                  locked amount to this wallet, or to the spending grant\n" +
+			"                  that paid for it.\n" +
 			"  settleLapsed    past-deadline ticket carrying an operator claim the payer never\n" +
 			"                  matched. PAYS the operator's claimed amount and refunds the\n" +
 			"                  rest. Normally the operator's own node does this; drive it here\n" +
@@ -232,7 +238,7 @@ func newTicketsRecoverCmd() *cobra.Command {
 			}
 			var views []ticketView
 			if all {
-				pt, lerr := loadPayerTickets(ctx, rt.cfg, rt.meta.Address)
+				pt, lerr := loadPayerTickets(ctx, rt.cfg, rt.payer)
 				if lerr != nil {
 					return lerr
 				}
@@ -244,7 +250,7 @@ func newTicketsRecoverCmd() *cobra.Command {
 				}
 				views = pt.views
 			} else {
-				v, err := loadOneTicket(ctx, rt.cfg, rt.meta.Address, args[0])
+				v, err := loadOneTicket(ctx, rt.cfg, rt.payer, args[0])
 				if err != nil {
 					return err
 				}
@@ -432,18 +438,27 @@ func printTicketFooter(ctx context.Context, out io.Writer, rt *runtimeEnv, pt pa
 	// Deliberately soft: the two reads aren't atomic with each other and the
 	// listing isn't round-pinned, so a ticket opening or finalizing between them
 	// — routine on a proxy serving requests — moves one and not the other. Only
-	// a mismatch that persists across runs means something leaked.
-	if ps, err := readPoolStatus(ctx, rt.cfg, rt.meta.Address); err == nil && ps.dep.OpenTickets != uint64(len(pt.views)) {
-		fmt.Fprintf(out, "note: the contract counts %d open ticket(s) for this wallet, %d listed above — expected if one opened or settled just now; a mismatch that persists is worth reporting.\n",
-			ps.dep.OpenTickets, len(pt.views))
+	// a mismatch that persists across runs means something leaked. The counter
+	// is the wallet's pool's, so only the wallet's own tickets are held to it,
+	// and an agent key with none of its own usually has no pool to read.
+	own := walletTickets(pt.views)
+	if !onGrant(rt.cfg) || len(own) > 0 {
+		if ps, err := readPoolStatus(ctx, rt.cfg, rt.payer); err == nil && ps.dep.OpenTickets != uint64(len(own)) {
+			fmt.Fprintf(out, "note: the contract counts %d open ticket(s) for this wallet, %d of its own listed above — expected if one opened or settled just now; a mismatch that persists is worth reporting.\n",
+				ps.dep.OpenTickets, len(own))
+		}
 	}
 	if tally.recoverable > 0 {
 		fmt.Fprintf(out, "%d recoverable now — `zs-proxy tickets recover --all --dry-run` to preview.\n", tally.recoverable)
 	}
-	if tally.frozen > 0 {
+	ownFrozen := tallyVerdicts(own).frozen
+	if ownFrozen > 0 {
 		fmt.Fprintf(out, "%d frozen (disputed) — waiting for the protocol admin's resolution, which splits the escrow\n"+
 			"between the operator and this wallet. Until then their USDC and MBR slots stay locked,\n"+
-			"so `zs-proxy close-deposit` cannot succeed.\n", tally.frozen)
+			"so `zs-proxy close-deposit` cannot succeed.\n", ownFrozen)
+	}
+	if n := tally.frozen - ownFrozen; n > 0 {
+		fmt.Fprint(out, grantFrozenNote(n))
 	}
 	if tally.unknown > 0 {
 		fmt.Fprintf(out, "%d in a state this build doesn't recognize — no call is known to be legal and waiting won't change that;\n"+
@@ -459,6 +474,9 @@ func printTicketDetail(out io.Writer, v ticketView, payerAddr string) {
 	}
 	p("ticket", "%s", v.idB64)
 	p("payer", "%s%s", v.rec.PayerAddr, sameAddrNote(v.rec.PayerAddr, payerAddr))
+	if v.rec.GrantID != 0 {
+		p("paid by", "spending grant %d, which takes any refund", v.rec.GrantID)
+	}
 	p("operator/node", "%d/%d", v.rec.OperatorID, v.rec.NodeID)
 	p("operator owner", "%s", v.rec.OperatorOwnerAddr)
 	p("node signing", "%s", v.rec.NodeSigningAddr)
@@ -625,19 +643,37 @@ func runRecover(ctx context.Context, out io.Writer, rt *runtimeEnv, views []tick
 	if err != nil {
 		return err
 	}
+	if !ks.HasAccount(rt.payer) {
+		return fmt.Errorf("no key for the payer's address %s is loaded", rt.payer)
+	}
+	if err := app.CheckFeePayer(rt.cfg, app.Options{Keystore: ks}); err != nil {
+		return err
+	}
 	ec, err := newReadOnlyEscrow(ctx, rt.cfg)
 	if err != nil {
 		return err
 	}
-	if err := ec.RefreshConfig(ctx, rt.meta.Address); err != nil {
+	// Simulated from the app's address, as readGrant's is: an agent key holds
+	// nothing, and a wallet hunting a stuck ticket may not either.
+	if err := ec.RefreshConfig(ctx, ec.AppAddr.String()); err != nil {
 		return fmt.Errorf("load escrow config: %w", err)
 	}
-	signer := algo.SignWithAccountForATC(ks, rt.meta.Address)
+	signer := algo.SignWithAccountForATC(ks, rt.payer)
+	feePayer := app.FeePayer(rt.cfg, ks)
+	if onGrant(rt.cfg) && feePayer == nil {
+		info, err := account.Read(ctx, rt.algc, rt.payer, rt.usdc)
+		if err != nil {
+			return fmt.Errorf("read account: %w", err)
+		}
+		if info.MicroAlgos == 0 {
+			return fmt.Errorf("%w: %s", zs.ErrAgentUnfunded, agentFeeHint("ALGO"))
+		}
+	}
 
 	fmt.Fprintln(out)
 	var failed int
 	for _, v := range actionable {
-		txid, err := postResolution(ctx, ec, v, signer, rt.meta.Address)
+		txid, err := postResolution(ctx, ec, v, signer, rt.payer, feePayer)
 		if err != nil {
 			failed++
 			fmt.Fprintf(out, "✘ %s  %s failed: %v\n", v.idB64, v.verdict, err)
@@ -651,27 +687,16 @@ func runRecover(ctx context.Context, out io.Writer, rt *runtimeEnv, views []tick
 	return nil
 }
 
-func postResolution(ctx context.Context, ec *escrow.Client, v ticketView, signer transaction.TransactionSigner, payerAddr string) (string, error) {
+func postResolution(ctx context.Context, ec *escrow.Client, v ticketView, signer transaction.TransactionSigner, payerAddr string, feePayer *escrow.FeePayer) (string, error) {
 	switch v.verdict {
 	case escrow.VerdictRefund:
-		res, err := ec.ComposeRefundInactive(ctx, escrow.RefundInactiveArgs{
-			TicketIDRaw: v.idRaw,
-			OperatorID:  v.rec.OperatorID,
-			NodeID:      v.rec.NodeID,
-			PayerAddr:   payerAddr,
-		}, signer, payerAddr)
+		res, err := ec.ComposeRefundInactive(ctx, refundArgs(v, payerAddr, feePayer), signer, payerAddr)
 		if err != nil {
 			return "", err
 		}
 		return res.TxID, nil
 	case escrow.VerdictLapse:
-		res, err := ec.ComposeSettleLapsed(ctx, escrow.SettleLapsedArgs{
-			TicketIDRaw:       v.idRaw,
-			OperatorID:        v.rec.OperatorID,
-			NodeID:            v.rec.NodeID,
-			OperatorOwnerAddr: v.rec.OperatorOwnerAddr,
-			PayerAddr:         payerAddr,
-		}, signer, payerAddr)
+		res, err := ec.ComposeSettleLapsed(ctx, lapseArgs(v, payerAddr, feePayer), signer, payerAddr)
 		if err != nil {
 			return "", err
 		}
@@ -680,11 +705,37 @@ func postResolution(ctx context.Context, ec *escrow.Client, v ticketView, signer
 	return "", fmt.Errorf("verdict %s is not actionable", v.verdict)
 }
 
+// refundArgs and lapseArgs take the grant from the ticket, not the config: a
+// wallet that moved to a grant can still have tickets of its own open, and a
+// call that names the wrong one reverts.
+func refundArgs(v ticketView, payerAddr string, feePayer *escrow.FeePayer) escrow.RefundInactiveArgs {
+	return escrow.RefundInactiveArgs{
+		TicketIDRaw: v.idRaw,
+		OperatorID:  v.rec.OperatorID,
+		NodeID:      v.rec.NodeID,
+		PayerAddr:   payerAddr,
+		GrantID:     v.rec.GrantID,
+		FeePayer:    feePayer,
+	}
+}
+
+func lapseArgs(v ticketView, payerAddr string, feePayer *escrow.FeePayer) escrow.SettleLapsedArgs {
+	return escrow.SettleLapsedArgs{
+		TicketIDRaw:       v.idRaw,
+		OperatorID:        v.rec.OperatorID,
+		NodeID:            v.rec.NodeID,
+		OperatorOwnerAddr: v.rec.OperatorOwnerAddr,
+		PayerAddr:         payerAddr,
+		GrantID:           v.rec.GrantID,
+		FeePayer:          feePayer,
+	}
+}
+
 // printStuckTicketNote adds a line to `status` when any open ticket is past its
 // deadline or frozen. Best-effort: a walk failure leaves the plain count alone
 // rather than failing a status read.
-func printStuckTicketNote(ctx context.Context, out io.Writer, rt *runtimeEnv) {
-	pt, err := loadPayerTickets(ctx, rt.cfg, rt.meta.Address)
+func printStuckTicketNote(ctx context.Context, out io.Writer, cfg *config.Config, payer string) {
+	pt, err := loadPayerTickets(ctx, cfg, payer)
 	if err != nil {
 		return
 	}

@@ -42,6 +42,12 @@ func TestRemediesNameRegisteredCommands(t *testing.T) {
 			}
 		}
 	}
+	// Two of these name a config key instead.
+	for id, byStatus := range grantDoctorHints {
+		for status, hint := range byStatus {
+			checkNamedCommands(t, root, fmt.Sprintf("grantDoctorHints[%s][%s]", id, status), hint)
+		}
+	}
 }
 
 var quotedCommand = regexp.MustCompile("`zs-proxy ([^`]+)`")

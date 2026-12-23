@@ -41,6 +41,7 @@ What stays here is the host: the config → `zs.Config` mapping, the spend guard
 ## Wallet and keystore
 
 - **The keystore must contain the resolved payer address**; the proxy refuses to start otherwise. That's intentional — don't bypass the check. Keys load through the SDK's `wallet.LoadKeys` / `LoadSolanaKeys` (`internal/cli/cli.go`), and `internal/app/app.go::resolveProxyPayerAddr` checks `zs.proxy_payer_addr` with `wallet.ChoosePayer` / `ChooseSolanaPayer`, as `tui -direct` does, so the two payers choose alike. The value is optional: the lone listed key fills it in. With several keys it is required; with none, startup says where keys come from. A set value passes when the keystore can sign for it, which includes a legacy-spacing twin that `Addresses` doesn't list. `zs.New` checks the signer again.
+- **With `zs.grant_id` set, the payer is an agent key that owns nothing**, and usually comes from the environment of a machine with no wallet. A command that reports on the payer takes its address from `payerAddr`, never from `wallet.DefaultMetadata`. A new command that moves the payer's own money calls `refuseOnGrant` first, and belongs in `TestOwnFundsCommandsRefuseOnAGrant`. No copy shown on a grant may tell the user to run `zs-proxy fund`: the grant's owner funds it.
 
 ## CLI, daemon, and OS services
 

@@ -389,7 +389,7 @@ func TestPrintSolanaTicketList(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{"2 open — " + microUSDC(20_000) + " locked", "1 recoverable now", "1 frozen (disputed)",
-		"1 ticket account(s) of this wallet could not be read", "bad version", "3/4", "the program counts 3 open ticket(s) for this wallet, 2 listed"} {
+		"1 ticket account(s) of this wallet could not be read", "bad version", "3/4", "the program counts 3 open ticket(s) for this wallet, 2 of its own listed"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("list missing %q:\n%s", want, got)
 		}
@@ -400,7 +400,7 @@ func TestPrintSolanaTicketList(t *testing.T) {
 	one := uint64(1)
 	st.counted = &one
 	_ = printSolanaTicketList(&out, st)
-	if !strings.Contains(out.String(), "the program counts 1 open ticket(s) for this wallet, 2 listed") {
+	if !strings.Contains(out.String(), "the program counts 1 open ticket(s) for this wallet, 2 of its own listed") {
 		t.Errorf("a low counter isn't reported:\n%s", out.String())
 	}
 

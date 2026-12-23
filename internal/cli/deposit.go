@@ -35,6 +35,9 @@ func newWithdrawCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			amount = args[0]
+			if err := f.refuseOnGrant(); err != nil {
+				return err
+			}
 			e, err := f.solanaRuntime(cmd.Context())
 			if err != nil {
 				return err
@@ -56,12 +59,12 @@ func newWithdrawCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 
-			info, err := account.Read(ctx, rt.algc, rt.meta.Address, rt.usdc)
+			info, err := account.Read(ctx, rt.algc, rt.payer, rt.usdc)
 			if err != nil {
 				return fmt.Errorf("read account: %w", err)
 			}
 			if !info.Funded() {
-				return fmt.Errorf("wallet %s is not funded — run `zs-proxy fund` first", rt.meta.Address)
+				return fmt.Errorf("wallet %s is not funded — run `zs-proxy fund` first", rt.payer)
 			}
 			ks, err := buildKeystore(ctx)
 			if err != nil {
@@ -101,6 +104,9 @@ func newCloseDepositCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			if err := f.refuseOnGrant(); err != nil {
+				return err
+			}
 			e, err := f.solanaRuntime(ctx)
 			if err != nil {
 				return err
@@ -114,12 +120,12 @@ func newCloseDepositCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 
-			info, err := account.Read(ctx, rt.algc, rt.meta.Address, rt.usdc)
+			info, err := account.Read(ctx, rt.algc, rt.payer, rt.usdc)
 			if err != nil {
 				return fmt.Errorf("read account: %w", err)
 			}
 			if !info.Funded() {
-				return fmt.Errorf("wallet %s is not funded — run `zs-proxy fund` first", rt.meta.Address)
+				return fmt.Errorf("wallet %s is not funded — run `zs-proxy fund` first", rt.payer)
 			}
 			// Best-effort guard: refuse early with a clear message when tickets
 			// are live, rather than surfacing the contract's opaque revert. The
@@ -133,11 +139,11 @@ func newCloseDepositCmd() *cobra.Command {
 			// is not proof of an empty pool (a box we couldn't decode, or a read
 			// that raced an open), and letting that through would surface exactly
 			// the revert this guard exists to explain.
-			pt, verr := loadPayerTickets(ctx, rt.cfg, rt.meta.Address)
-			if verr == nil && len(pt.views) > 0 {
-				return closeDepositBlockedError(pt.views)
+			pt, verr := loadPayerTickets(ctx, rt.cfg, rt.payer)
+			if own := walletTickets(pt.views); verr == nil && len(own) > 0 {
+				return closeDepositBlockedError(own)
 			}
-			if ps, derr := readPoolStatus(ctx, rt.cfg, rt.meta.Address); derr == nil && ps.dep.OpenTickets > 0 {
+			if ps, derr := readPoolStatus(ctx, rt.cfg, rt.payer); derr == nil && ps.dep.OpenTickets > 0 {
 				return fmt.Errorf("cannot close the MBR pool: the contract counts %d ticket(s) still open for this wallet — `zs-proxy tickets` shows their state", ps.dep.OpenTickets)
 			}
 			ks, err := buildKeystore(ctx)

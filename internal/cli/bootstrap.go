@@ -164,9 +164,10 @@ func chooseWalletSetup(cmd *cobra.Command, network string) walletSetupChoice {
 // "always up, tells you what it needs" posture. On Algorand it only returns an
 // error for a wallet.json it can't read; a chain it can't reach is left to
 // app.Run, as every failure on Solana is. Env-mnemonic deployments (no managed
-// wallet) are skipped.
+// wallet) are skipped, and so is an agent key on a grant, which needs no funds
+// (warnIfGrantRefuses).
 func warnIfUnfunded(cmd *cobra.Command, cfg *config.Config) error {
-	if !wallet.DefaultExists() {
+	if onGrant(cfg) || !wallet.DefaultExists() {
 		return nil // env-mnemonic / advanced user manages their own funding
 	}
 	if cfg.OnSolana() {

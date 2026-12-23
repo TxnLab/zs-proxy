@@ -225,6 +225,9 @@ func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, a
 	if err != nil {
 		return err
 	}
+	if onGrant(cfg) {
+		warnIfGrantRefuses(ctx, cmd.ErrOrStderr(), cfg, opts)
+	}
 
 	guard := buildSpendGuard(cfg, cmd.ErrOrStderr())
 	defer guard.Close()

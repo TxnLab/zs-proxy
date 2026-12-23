@@ -15,6 +15,7 @@ import (
 
 	"github.com/TxnLab/zerosignal/go/algod"
 	"github.com/TxnLab/zerosignal/go/attest"
+	"github.com/TxnLab/zerosignal/go/escrow"
 	"github.com/TxnLab/zerosignal/go/selection"
 	"github.com/TxnLab/zerosignal/go/solana"
 	"github.com/TxnLab/zerosignal/go/solana/rpc"
@@ -229,13 +230,22 @@ type ZsConfig struct {
 	// Feeds zs.Config.SplitEquivalentModels.
 	SplitEquivalentModels bool `yaml:"split_equivalent_models"`
 
-	// ProxyPayerAddr is the Algorand address the wallet signs both
-	// group members with. Must be present in the keystore loaded at
-	// startup. Optional in config when exactly one mnemonic is loaded —
-	// main.go auto-derives it from the lone keystore entry in that case.
-	// When two or more mnemonics are loaded this field is required to
-	// disambiguate.
+	// ProxyPayerAddr is the address that pays, or with GrantID the agent
+	// key's. Must be present in the keystore loaded at startup. Optional
+	// when exactly one mnemonic is loaded: app.Run then fills it in from
+	// that one. With two or more it is required.
 	ProxyPayerAddr string `yaml:"proxy_payer_addr"`
+
+	// GrantID is the spending grant that pays for every request (SPEC.md § 3a
+	// "Spending grants"): its number on Algorand, its address on Solana. The
+	// loaded key is then an agent key the grant's owner listed on it, and
+	// needs no USDC, no coin for fees and no ticket pool of its own.
+	GrantID string `yaml:"grant_id"`
+	// FeePayerAddr is another loaded key, which pays the network fee when the
+	// agent key disputes a receipt or ends a ticket itself. Without one an
+	// agent holding nothing files no dispute, and leaves a ticket to the node
+	// or the grant's owner to end. It needs GrantID.
+	FeePayerAddr string `yaml:"fee_payer_addr"`
 
 	// SettlementGrace is informational on the proxy side — the
 	// contract enforces the canonical value. The proxy uses it for
@@ -695,6 +705,12 @@ func applyEnv(cfg *Config) {
 	if v, ok := os.LookupEnv("PROXY_ZS_PROXY_PAYER_ADDR"); ok {
 		cfg.Zs.ProxyPayerAddr = v
 	}
+	if v, ok := os.LookupEnv("PROXY_ZS_GRANT_ID"); ok {
+		cfg.Zs.GrantID = v
+	}
+	if v, ok := os.LookupEnv("PROXY_ZS_FEE_PAYER_ADDR"); ok {
+		cfg.Zs.FeePayerAddr = v
+	}
 	if v, ok := os.LookupEnv("PROXY_ZS_FALLBACK_MAX_OUTPUT_TOKENS"); ok {
 		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
 			cfg.Zs.FallbackMaxOutputTokens = n
@@ -918,6 +934,34 @@ func validatePayment(cfg *Config) error {
 			return fmt.Errorf("zs.proxy_payer_addr: %w", err)
 		}
 	}
+	if cfg.Zs.GrantID != "" {
+		if _, err := escrow.ParseGrantID(cfg.Zs.GrantID); err != nil {
+			return fmt.Errorf("zs.grant_id %q is not a grant's number", cfg.Zs.GrantID)
+		}
+	}
+	return validateFeePayer(cfg, func(addr string) error {
+		_, err := ticket.DecodeAlgorandAddress(addr)
+		return err
+	})
+}
+
+// validateFeePayer checks zs.fee_payer_addr's form with parse, and that there
+// is a grant for it to serve: a payer with its own funds pays its own fees.
+func validateFeePayer(cfg *Config, parse func(string) error) error {
+	if cfg.Zs.FeePayerAddr == "" {
+		return nil
+	}
+	if cfg.Zs.GrantID == "" {
+		return fmt.Errorf("zs.fee_payer_addr pays fees for an agent key on a spending grant; set zs.grant_id, or remove it")
+	}
+	if err := parse(cfg.Zs.FeePayerAddr); err != nil {
+		return fmt.Errorf("zs.fee_payer_addr: %w", err)
+	}
+	// The SDK refuses this too, but from a background start that is only in the
+	// daemon's log.
+	if cfg.Zs.FeePayerAddr == cfg.Zs.ProxyPayerAddr {
+		return fmt.Errorf("zs.fee_payer_addr is the agent key itself (zs.proxy_payer_addr); name another key that holds the fee, or remove it")
+	}
 	return nil
 }
 
@@ -954,7 +998,15 @@ func validateSolana(cfg *Config) error {
 			return fmt.Errorf("zs.proxy_payer_addr is not a Solana address: %w", err)
 		}
 	}
-	return nil
+	if cfg.Zs.GrantID != "" {
+		if k, err := solana.ParsePublicKey(cfg.Zs.GrantID); err != nil || k.IsZero() {
+			return fmt.Errorf("zs.grant_id %q is not a grant's address", cfg.Zs.GrantID)
+		}
+	}
+	return validateFeePayer(cfg, func(addr string) error {
+		_, err := solana.ParsePublicKey(addr)
+		return err
+	})
 }
 
 // SolanaNetwork is the SDK network of a Solana config.
