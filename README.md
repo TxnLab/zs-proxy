@@ -124,9 +124,11 @@ A container is the way to run the payer beside an agent that is also in Docker, 
 you don't install onto. Every release publishes a `linux/amd64` + `linux/arm64` image to
 `ghcr.io/txnlab/zs-proxy`, tagged with the release (`vX.Y.Z`) and `latest`.
 
-Set up the wallet in a volume once, then run the proxy:
+Set up the wallet in a volume once, then run the proxy. The passphrase that encrypts the wallet
+comes from your shell, so set it first. `read -s` keeps it out of your shell history:
 
 ```sh
+read -rs ZEROSIGNAL_KEYSTORE_PASSPHRASE && export ZEROSIGNAL_KEYSTORE_PASSPHRASE
 docker run --rm -it -v zs-data:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE \
   ghcr.io/txnlab/zs-proxy wallet import          # paste the 24- or 25-word phrase
 docker run -d --name zs-proxy --restart unless-stopped --stop-timeout 60 \
@@ -135,9 +137,11 @@ docker run -d --name zs-proxy --restart unless-stopped --stop-timeout 60 \
   ghcr.io/txnlab/zs-proxy
 ```
 
-(`-e ZEROSIGNAL_KEYSTORE_PASSPHRASE` with no value takes it from your shell, so it
-never lands in the command line. To pipe the phrase in instead of pasting it, use
-`-i` and `wallet import --stdin`.)
+(`-e ZEROSIGNAL_KEYSTORE_PASSPHRASE` with no value copies the variable from your shell, so the
+passphrase never lands in the command line. If the variable isn't set, nothing is passed:
+`wallet import` still prompts, but the detached proxy has no terminal to prompt on and can't open
+the wallet. To pipe the recovery phrase in instead of pasting it, use `-i` and
+`wallet import --stdin`.)
 
 [`docker-compose.example.yaml`](./docker-compose.example.yaml) is the same stack as a compose
 file. Five things worth knowing before you run it:
