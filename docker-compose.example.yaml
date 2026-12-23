@@ -3,7 +3,6 @@
 #
 # One-time wallet setup into the volume, then start the proxy:
 #
-#   docker volume create zs-data
 #   ZEROSIGNAL_KEYSTORE_PASSPHRASE='…' \
 #     docker compose run --rm zs-proxy wallet import           # paste the phrase
 #   ZEROSIGNAL_KEYSTORE_PASSPHRASE='…' docker compose up -d
@@ -17,14 +16,18 @@
 
 services:
   zs-proxy:
-    build: .
-    image: zs-proxy:local
+    # `latest` is the newest release. Pin a release tag (or its digest) to make
+    # each upgrade a change you chose. To run your own build of this checkout
+    # instead, replace the line with `build: .`.
+    image: ghcr.io/txnlab/zs-proxy:latest
     restart: unless-stopped
 
     # LOOPBACK ONLY. The proxy's HTTP surface has no authentication — any API
     # key is accepted — and it signs escrow with the wallet's USDC, so anything
     # that can reach this port can spend that balance. Publish to 0.0.0.0 (or
     # a LAN address) only if you also put something in front that authenticates.
+    # Other services in this file reach it as http://zs-proxy:9376/v1 without
+    # publishing anything; they can spend the wallet too.
     ports:
       - "127.0.0.1:9376:9376"
 
@@ -39,6 +42,10 @@ services:
       # Fails the command loudly if unset, rather than starting a proxy that
       # can't open its wallet. Put it in a git-ignored .env for compose.
       ZEROSIGNAL_KEYSTORE_PASSPHRASE: ${ZEROSIGNAL_KEYSTORE_PASSPHRASE:?set ZEROSIGNAL_KEYSTORE_PASSPHRASE}
+      # The most this proxy spends in a UTC day, whoever is calling it. The
+      # proxy's own default is 0, no cap. Environment outranks a config.yaml in
+      # the volume, so change the cap here; 0 removes it.
+      PROXY_SPEND_DAILY_CAP_USDC: ${PROXY_SPEND_DAILY_CAP_USDC:-10}
 
     # `docker stop` is the graceful drain (the binary is PID 1 and takes
     # SIGTERM). The proxy's write timeout is deliberately 0, so a long stream

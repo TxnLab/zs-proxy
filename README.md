@@ -121,20 +121,18 @@ Verify against `checksums.txt`, extract, and put `zs-proxy` on your `PATH`.
 ### Docker
 
 A container is the way to run the payer beside an agent that is also in Docker, or on a host
-you don't install onto. Build the image from a checkout:
-
-```sh
-make docker                    # or: docker build -t zs-proxy:local .
-```
+you don't install onto. Every release publishes a `linux/amd64` + `linux/arm64` image to
+`ghcr.io/txnlab/zs-proxy`, tagged with the release (`vX.Y.Z`) and `latest`.
 
 Set up the wallet in a volume once, then run the proxy:
 
 ```sh
-docker volume create zs-data
 docker run --rm -it -v zs-data:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE \
-  zs-proxy:local wallet import                  # paste the 24- or 25-word phrase
-docker run -d --name zs-proxy -p 127.0.0.1:9376:9376 -v zs-data:/data \
-  -e ZEROSIGNAL_KEYSTORE_PASSPHRASE zs-proxy:local
+  ghcr.io/txnlab/zs-proxy wallet import          # paste the 24- or 25-word phrase
+docker run -d --name zs-proxy --restart unless-stopped --stop-timeout 60 \
+  -p 127.0.0.1:9376:9376 -v zs-data:/data \
+  -e ZEROSIGNAL_KEYSTORE_PASSPHRASE -e PROXY_SPEND_DAILY_CAP_USDC=10 \
+  ghcr.io/txnlab/zs-proxy
 ```
 
 (`-e ZEROSIGNAL_KEYSTORE_PASSPHRASE` with no value takes it from your shell, so it
@@ -142,7 +140,7 @@ never lands in the command line. To pipe the phrase in instead of pasting it, us
 `-i` and `wallet import --stdin`.)
 
 [`docker-compose.example.yaml`](./docker-compose.example.yaml) is the same stack as a compose
-file. Four things worth knowing before you run it:
+file. Five things worth knowing before you run it:
 
 - **`/data` is the whole of the proxy's state** — it is `ZEROSIGNAL_HOME`: wallet, spend tally
   and its locks, ticket journal, operator catalog, TEE collateral cache, and a `config.yaml` if
@@ -153,7 +151,15 @@ file. Four things worth knowing before you run it:
 - **Publish to the host's loopback**, as above. The listener inside the container is
   `0.0.0.0:9376`, and the HTTP surface has **no authentication** — any API key is accepted —
   while the process signs escrow with the wallet's USDC. Anything that can reach the port can
-  spend that balance.
+  spend that balance. That includes every container on the same Docker network, which is how
+  an agent beside it is meant to call it (`http://zs-proxy:9376/v1`): put only containers you
+  would hand the wallet to on that network. On Linux, a port published without `127.0.0.1:`
+  is open to the network whatever ufw or firewalld say, since Docker writes its own rules.
+- **Set a daily spend cap.** The proxy's default is no cap. `PROXY_SPEND_DAILY_CAP_USDC` bounds
+  what it spends in a UTC day, whoever is calling; the commands above and the compose example
+  set 10 USDC. Environment outranks a `config.yaml` in the volume, so change the cap in the `-e`
+  flag or the compose file, not in the config. A one-off command such as `status` reads the cap
+  from its own environment, so give it the same `-e` to see the cap the server enforces.
 - **`docker stop` is the graceful drain.** The binary is PID 1 and takes SIGTERM, so no init is
   needed. The write timeout is deliberately 0, so a generation can still be streaming when the
   drain starts; give a stop longer than the 10s default (`stop_grace_period`, or `docker stop -t
@@ -163,7 +169,21 @@ file. Four things worth knowing before you run it:
   run (`docker run -it`) prompts. An env mnemonic also works and keeps no wallet in the volume.
 
 Every wallet and ticket command runs in the same image against the same volume, e.g.
-`docker run --rm -v zs-data:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE zs-proxy:local tickets`.
+`docker run --rm -v zs-data:/data -e ZEROSIGNAL_KEYSTORE_PASSPHRASE ghcr.io/txnlab/zs-proxy tickets`.
+
+Each published image carries a signed build provenance record naming the commit and the
+workflow that built it. Check one before you run it; pin the workflow and the tag, or any
+workflow in the repository passes:
+
+```sh
+gh attestation verify oci://ghcr.io/txnlab/zs-proxy:vX.Y.Z \
+  --repo txnlab/zs-proxy --deny-self-hosted-runners \
+  --signer-workflow txnlab/zs-proxy/.github/workflows/release-docker.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+To build the image yourself instead, from a checkout: `make docker IMAGE=zs-proxy:local` (or
+`docker build -t zs-proxy:local .`), then use `zs-proxy:local` in place of the published name.
 
 ## Run the proxy
 

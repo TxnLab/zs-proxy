@@ -349,12 +349,25 @@ box; `make lint-sh` and CI shellcheck it.
 `Dockerfile` builds the payer for linux/amd64 and linux/arm64 (cross-compiled from the
 builder's arch — linux is pure Go, so CGO stays off) onto Alpine, runs as an unprivileged
 user, and installs `ca-certificates` for the HTTPS the proxy makes. `make docker` is the
-local shortcut; `docker-compose.example.yaml` is a runnable stack. The image is not a
-release artifact — releases ship the signed binaries. CI's `docker` job builds and
-smoke-tests it (entrypoint/CMD, a non-root wallet on the volume, the foreground refusal);
-nothing pushes it. A multi-arch `buildx` build needs
-QEMU/binfmt registered, since the runtime stage's `apk add` is foreign-arch shell code
-(Docker Desktop registers it; CI needs `docker/setup-qemu-action`).
+local shortcut; `docker-compose.example.yaml` is a runnable stack. Each `v*` tag publishes it
+as `ghcr.io/txnlab/zs-proxy` (`.github/workflows/release-docker.yml`), beside the binaries
+`make release` ships, with signed build provenance kept in the repository's attestations.
+`scripts/docker-smoke.sh` checks an image (entrypoint/CMD, a non-root wallet on the volume,
+the foreground refusal, and on a release the stamped version); CI's `docker` job runs it on a
+pull request's image and the release workflow on the tag's before it pushes. A multi-arch
+`buildx` build needs QEMU/binfmt registered, since the runtime stage's `apk add` is
+foreign-arch shell code (Docker Desktop registers it; CI needs `docker/setup-qemu-action`).
+
+- **Both base images are pinned by digest**, and Dependabot proposes the bumps. The builder's
+  digest freezes its Go patch, so the release workflow passes `GO_TOOLCHAIN`, the newest patch
+  of the minor from `scripts/release-toolchain.sh`, as `make release` does for the binaries. The
+  Dockerfile sets it as `ENV GOTOOLCHAIN`, because the golang image's own `GOTOOLCHAIN=local`
+  is an ENV and outranks a build arg of the same name. `make docker` leaves it at `local`.
+- **Only the highest final `vX.Y.Z` tag takes `latest`**, which is what the README and the
+  compose example pull. A prerelease (one with a `-`), or a tag older than the newest release
+  (a run that finished late, or a re-run), is pushed under its own tag only.
+- **The first push creates the GHCR package private.** Make it public once, in the package's
+  settings on GitHub, or every pull outside the org is refused.
 
 - **The build stamps `internal/build.KeyringBackend=file`.** A container has no Secret
   Service, so a wallet created there belongs on the encrypted file, and
