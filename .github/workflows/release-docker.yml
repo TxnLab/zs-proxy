@@ -6,11 +6,22 @@ name: publish-docker-image
 # beside it, off the same tag, and touches nothing goreleaser publishes.
 #
 # Only an admin can create a `v*` tag (the tag rulesets), so only an admin can
-# start this. It holds no secrets: GITHUB_TOKEN pushes the image.
+# start this from a push. It holds no secrets: GITHUB_TOKEN pushes the image.
+#
+# A run can also be started by hand on a tag, for a tag push whose run failed
+# to start (GitHub can't re-run one, and the tag can't be pushed again):
+#   gh workflow run release-docker.yml --ref vX.Y.Z --repo txnlab/zs-proxy
+# Dispatched on the tag, the run reads this file from the tagged commit and
+# records the tag as its source ref, so the provenance matches a pushed run's.
+# The first step refuses any other ref.
+#
+# Every action below must be on the repository's Actions allow-list
+# (Settings → Actions → General), or the run fails to start.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 # Nothing by default; each job asks for what it uses.
 permissions: {}
@@ -37,6 +48,14 @@ jobs:
     outputs:
       digest: ${{ steps.push.outputs.digest }}
     steps:
+      # A dispatch can name any branch or tag; only a release tag publishes.
+      - name: Run on a release tag only
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" != v* ]]; then
+            echo "::error::run this on a v* tag (gh workflow run release-docker.yml --ref vX.Y.Z), not $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

@@ -332,6 +332,14 @@ On a macOS host, with the Developer ID setup above done:
    push ever creates the package **private**: make it public once in the
    package's settings, or pulls outside the org are refused.
 
+   A run that ends in `startup_failure` (an action missing from the repo's
+   Actions allow-list, say) can't be re-run, and the tag can't be pushed again.
+   Fix the cause, then start it by hand on the tag:
+
+   ```bash
+   gh workflow run release-docker.yml --ref vX.Y.Z --repo txnlab/zs-proxy
+   ```
+
 ## Discord release announcement
 
 `make release` announces the release to the shared ZeroSignal **#releases**
