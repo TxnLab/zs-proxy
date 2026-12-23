@@ -146,7 +146,7 @@ Under the additive fee model `amount_charged` (inference) is the operator's base
 ```
 main.go                  4-line shim → internal/cli.Execute()
 internal/cli/            cobra CLI: proxy start/stop/status/restart/logs + install-service/uninstall-service,
-                         connect, wallet, fund, slots, withdraw, close-deposit, tickets, status, doctor, config, version
+                         connect, wallet, fund, slots, withdraw, close-deposit, tickets, grant, status, doctor, config, version
 internal/connect/        `zs-proxy connect` integrations: opencode, openclaw, pi, hermes, aider, continue, codex, generic
 internal/cli/service/    OS-service install: launchd (macOS), systemd user unit (Linux), Windows SCM
 internal/app/            importable Run(ctx,cfg,opts): maps config onto zs.New, serves its handler, graceful shutdown (incl. the Windows /shutdown route)
@@ -173,6 +173,8 @@ On Algorand, a resolved top-level `algod:` block and `zs.escrow_app_id` are requ
 The wallet commands work the same on Solana, in SOL where Algorand uses ALGO. `fund` airdrops SOL on devnet or a local validator (elsewhere it prints the address), creates the USDC token account, and fills the **ticket rent pool**, Solana's MBR pool: each open draws a ticket's rent from it and the ticket's ending returns it. Devnet pays in Circle's devnet USDC, from [faucet.circle.com](https://faucet.circle.com) (Solana Devnet). On a local validator, `fund --mint-authority <keypair.json>` mints 1000 test USDC with the mint's `solana-keygen` keypair. `slots` sizes the rent pool, `withdraw <amount-sol>` reclaims its free SOL, `close-deposit` closes it, and `tickets` lists, shows and recovers this wallet's ticket accounts.
 
 **Spending grants.** `zs.grant_id` (env `PROXY_ZS_GRANT_ID`) pays for every request from a grant ([SPEC.md §3a](https://github.com/TxnLab/zerosignal/blob/main/SPEC.md) "Spending grants"): its number on Algorand, its address on Solana. The loaded key is then an agent key the grant's owner listed on it, and holds nothing. `zs.fee_payer_addr` (env `PROXY_ZS_FEE_PAYER_ADDR`) names another loaded key that pays the fee of what the agent sends itself: a dispute, an ack the node didn't take, a refund, a lapse. Both map straight onto `zs.Config` (`app.DoctorConfig`, `clientConfigFor`), and the SDK does the rest. In the CLI, `payerAddr` (`internal/cli/grant.go`) is the paying address on either rail; on a grant it can come from an environment key on a machine with no wallet, so `status`, `doctor`, `tickets` and `wallet address` work there. The commands that move a wallet's own funds refuse on a grant (`refuseOnGrant`). `tickets recover` takes the grant from the ticket rather than the config, since a wallet that moved to a grant can still have tickets of its own open. The reverse holds too: a wallet once used as an agent key can have a grant's tickets open, which are in no pool of its own, so `close-deposit` and the open-ticket cross-check count only `walletTickets`. An agent key can't pay even a simulate's fee, so a read on its behalf simulates from the app's address.
+
+`zs-proxy grant` is the other side: this machine's wallet as a grant's owner (`internal/cli/grant_owner.go`, over the SDK's `zs.GrantOwner`, one code path for both rails). `list`, `show`, `tickets` and `recover --dry-run` read without unlocking the wallet. `create`, `fund`, `revoke` and `close` print what will move and ask first, unless `--yes` or there is no terminal; `revoke` on a grant already revoked only withdraws, and doesn't ask. An update changes only the flags given and re-sends the rest as read, and a flag given an empty value is refused, since an unset shell variable in `--operators "$IDS"` would otherwise approve every operator. A key's expiry is its own: extending the grant leaves its keys as they were, and `update` says how many stop sooner. `revoke` also withdraws the unspent balance and free deposit, which the contract's own revoke leaves in the grant, and running it again finishes one whose withdrawal failed. A grant can't close while a ticket is open, so `tickets` and `recover` are how an owner clears what agents left behind; `tickets` says so when the grant counts more tickets than this build can read. `close` revokes a grant that is still active, so no key can open a ticket while it works. If it stops partway it says what is left of the grant, and it can be run again. `key add --generate` makes a 24-word key, prints it once with the variables the agent needs before it sends the listing, and stores it nowhere. A call that was sent, or whose answer was lost so that it may have been, fails with its transaction id and what to check before running it again. A limit of `none` is the largest number, since the contract refuses 0.
 
 **Prepaid MBR pool.** Each ticket's escrow box needs a min-balance (MBR) reserve. Rather than fund it per request, the payer keeps a **prepaid pool** in the escrow app (opted in once) sized to a working set of concurrent ticket boxes — `zs.concurrent_slots` (default 10; the box MBR is recoverable). The pool is established lazily on the first served request (`EnsureDeposit`) and proactively by `zs-proxy fund`; `zs-proxy withdraw <amount-algo>` reclaims the unreserved balance and `zs-proxy close-deposit` closes it entirely (refunding the balance + opt-in MBR). An underfunded pool surfaces a `402 wallet_unfunded` at open, the same as the USDC leg. `zs-proxy status` reports slot utilization (`N of M ticket slot(s) in use`) against the slots the deposit actually backs — `algoBalance / mbrForTicket()`, which is what `open()` admits on, not the configured working set — plus the payer's remaining free-ticket allowance when the deployed contract has that quota.
 
@@ -224,6 +226,20 @@ zs-proxy doctor                                          # diagnose config → w
 zs-proxy tickets                                         # every live ticket box this wallet has USDC locked in, + what resolves each
 zs-proxy tickets get <ticket-id-b64>                     # one ticket in full (the id is in the proxy log)
 zs-proxy tickets recover [<id> | --all] [--dry-run]      # post the deadline call that frees a stuck ticket
+
+# spending grants this wallet owns (<grant> is a number on Algorand, an address on Solana)
+zs-proxy grant create --usdc <n> [--slots <n>] [--expires 30d] [--daily-limit <usdc>] [--operators 3,7] [-y]
+zs-proxy grant list                                      # every grant this wallet owns
+zs-proxy grant show <grant>                              # its balance and terms, each key's limits and spending
+zs-proxy grant fund <grant> [--usdc <n>] [--slots <n>] [-y]
+zs-proxy grant update <grant> [--expires] [--daily-limit] [--operators]
+zs-proxy grant withdraw <grant> [--usdc <n>|all] [--slots <n>|all]
+zs-proxy grant revoke <grant> [-y]                       # stop it for good and withdraw what no ticket holds
+zs-proxy grant close <grant> [-y]                        # delete it and its keys; refused while a ticket is open
+zs-proxy grant tickets <grant>                           # its open tickets and what can end each
+zs-proxy grant recover <grant> [<id> | --all] [--dry-run]
+zs-proxy grant key add <grant> <address> | --generate [--ticket-limit] [--daily-limit] [--total-limit] [--max-open] [--expires]
+zs-proxy grant key update | revoke | delete <grant> <address>
 
 # connect AI tools to the running proxy
 zs-proxy connect                                        # detect installed tools → confirm → configure

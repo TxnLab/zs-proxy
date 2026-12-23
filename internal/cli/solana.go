@@ -292,26 +292,29 @@ func tokenUnits(v uint64, decimals uint8, symbol string) string {
 
 var plainDecimal = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 
-// solToLamports parses a decimal SOL amount exactly; a float would round
-// 0.1 SOL to a lamport off.
-func solToLamports(s string) (uint64, error) {
+func solToLamports(s string) (uint64, error) { return exactUnits(s, "SOL", 9, "a lamport") }
+
+// exactUnits parses a decimal amount of symbol into its smallest unit exactly;
+// a float would round 0.1 SOL to a lamport off.
+func exactUnits(s, symbol string, decimals uint8, smallest string) (uint64, error) {
 	s = strings.TrimSpace(s)
 	// SetString also reads fractions, exponents and base prefixes, so 0x10
 	// would withdraw 16 SOL; only a plain decimal is an amount.
 	if !plainDecimal.MatchString(s) {
-		return 0, fmt.Errorf("invalid SOL amount %q", s)
+		return 0, fmt.Errorf("invalid %s amount %q", symbol, s)
 	}
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {
-		return 0, fmt.Errorf("invalid SOL amount %q", s)
+		return 0, fmt.Errorf("invalid %s amount %q", symbol, s)
 	}
-	r.Mul(r, new(big.Rat).SetInt64(1_000_000_000))
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
+	r.Mul(r, new(big.Rat).SetInt(scale))
 	if !r.IsInt() {
-		return 0, fmt.Errorf("SOL amount %q is finer than a lamport", s)
+		return 0, fmt.Errorf("%s amount %q is finer than %s", symbol, s, smallest)
 	}
 	n := r.Num()
 	if !n.IsUint64() {
-		return 0, fmt.Errorf("SOL amount %q is too large", s)
+		return 0, fmt.Errorf("%s amount %q is too large", symbol, s)
 	}
 	return n.Uint64(), nil
 }

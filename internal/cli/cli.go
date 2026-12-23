@@ -97,6 +97,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newWithdrawCmd())
 	root.AddCommand(newCloseDepositCmd())
 	root.AddCommand(newTicketsCmd())
+	root.AddCommand(newGrantCmd())
 	root.AddCommand(newStatusCmd())
 	root.AddCommand(newTeeCmd())
 	root.AddCommand(newDoctorCmd())

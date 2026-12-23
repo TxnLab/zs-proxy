@@ -89,11 +89,26 @@ const testEscrowApp = 77
 type fakeEscrowApp struct {
 	mu       sync.Mutex
 	balances map[string]uint64 // µALGO; an address not listed holds none
+	usdc     map[string]uint64 // an address not listed isn't opted in
 	boxes    map[string][]byte
 	program  []byte
+	// nextGrant is the app's grant counter, 0 before its first grant.
+	nextGrant uint64
+	// unconfirmed leaves each transaction in the pool, while rounds pass.
+	unconfirmed bool
+	round       uint64
 	// poolTickets is payerDeposit's open-ticket counter, for any payer.
 	poolTickets uint64
 	sent        []types.Transaction
+	// onSend runs as each group lands, before its answer.
+	onSend func()
+	// refuse is what evaluating a group fails with, "" to land it.
+	refuse func() string
+	// boxStatus is what a gateway in front answers each box read with, 0 to let
+	// it through.
+	boxStatus int
+	// onRead runs after each box read.
+	onRead func()
 }
 
 func newFakeEscrowApp(t *testing.T) (*fakeEscrowApp, string) {
@@ -150,29 +165,57 @@ func (a *fakeEscrowApp) handler(mbrForTicket, payerDeposit []byte) http.HandlerF
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/v2/transactions"):
 			body, _ := io.ReadAll(r.Body)
 			dec := msgpack.NewDecoder(bytes.NewReader(body))
+			var group []types.Transaction
 			for {
 				var stx types.SignedTxn
 				if dec.Decode(&stx) != nil {
 					break
 				}
-				a.sent = append(a.sent, stx.Txn)
+				group = append(group, stx.Txn)
+			}
+			if a.refuse != nil {
+				if why := a.refuse(); why != "" {
+					w.WriteHeader(http.StatusBadRequest)
+					reply(w, map[string]string{"message": fmt.Sprintf("TransactionPool.Remember: transaction %s: %s", crypto.GetTxID(group[0]), why)})
+					return
+				}
+			}
+			a.sent = append(a.sent, group...)
+			if a.onSend != nil {
+				a.onSend()
 			}
 			reply(w, map[string]string{"txId": "TX"})
 		case strings.Contains(p, "/v2/transactions/pending/"):
-			_, _ = w.Write(msgpack.Encode(models.PendingTransactionInfoResponse{ConfirmedRound: 101}))
+			var info models.PendingTransactionInfoResponse
+			if !a.unconfirmed {
+				info.ConfirmedRound = 101
+			}
+			_, _ = w.Write(msgpack.Encode(info))
 		case strings.Contains(p, "/v2/status"):
-			reply(w, map[string]uint64{"last-round": 101})
+			a.round++
+			reply(w, map[string]uint64{"last-round": 101 + a.round})
 		case strings.Contains(p, "/v2/accounts/"):
 			addr := p[strings.LastIndex(p, "/")+1:]
-			reply(w, models.Account{Address: addr, Amount: a.balances[addr]})
+			acct := models.Account{Address: addr, Amount: a.balances[addr], MinBalance: 200_000}
+			if held, ok := a.usdc[addr]; ok {
+				acct.Assets = []models.AssetHolding{{AssetId: 31566704, Amount: held}}
+			}
+			reply(w, acct)
 		case strings.HasSuffix(p, "/box"):
 			name, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(r.URL.Query().Get("name"), "b64:"))
 			v, ok := a.boxes[string(name)]
-			if !ok {
-				http.NotFound(w, r)
-				return
+			switch {
+			case a.boxStatus != 0:
+				http.Error(w, http.StatusText(a.boxStatus), a.boxStatus)
+			case !ok:
+				w.WriteHeader(http.StatusNotFound)
+				reply(w, map[string]string{"message": "box not found"})
+			default:
+				reply(w, map[string]string{"name": b64(name), "value": b64(v)})
 			}
-			reply(w, map[string]string{"name": b64(name), "value": b64(v)})
+			if a.onRead != nil {
+				a.onRead()
+			}
 		case strings.HasSuffix(p, "/boxes"):
 			prefix, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(r.URL.Query().Get("prefix"), "b64:"))
 			out := []map[string]string{}
@@ -183,10 +226,14 @@ func (a *fakeEscrowApp) handler(mbrForTicket, payerDeposit []byte) http.HandlerF
 			}
 			reply(w, map[string]any{"boxes": out})
 		case strings.Contains(p, "/v2/applications/"):
-			reply(w, models.Application{Id: testEscrowApp, Params: models.ApplicationParams{ApprovalProgram: a.program, GlobalState: []models.TealKeyValue{
+			state := []models.TealKeyValue{
 				{Key: b64([]byte("usdc")), Value: models.TealValue{Type: 2, Uint: 31566704}},
 				{Key: b64([]byte("trea")), Value: models.TealValue{Type: 1, Bytes: b64(make([]byte, 32))}},
-			}}})
+			}
+			if a.nextGrant != 0 {
+				state = append(state, models.TealKeyValue{Key: b64([]byte("ngid")), Value: models.TealValue{Type: 2, Uint: a.nextGrant}})
+			}
+			reply(w, models.Application{Id: testEscrowApp, Params: models.ApplicationParams{ApprovalProgram: a.program, GlobalState: state}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -536,6 +583,12 @@ type fakeSolanaRPC struct {
 	d        zsescrow.Deployment
 	accounts map[solana.PublicKey]solanaAccount
 	sent     []*solana.Transaction
+	// refuse is the data of a failed preflight, "" to land what is sent.
+	refuse string
+	// txErr is what each transaction then fails with, nil for one that works.
+	txErr json.RawMessage
+	// unseen reports no status for one, past the height it could land at.
+	unseen bool
 }
 
 type solanaAccount struct {
@@ -643,7 +696,14 @@ func (c *fakeSolanaRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result = value(map[string]any{"blockhash": solana.Hash{4}.String(), "lastValidBlockHeight": 500})
 	case "getBlockHeight":
 		result = 1
+		if c.unseen {
+			result = 501
+		}
 	case "sendTransaction":
+		if c.refuse != "" {
+			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Transaction simulation failed","data":%s}}`, c.refuse)
+			return
+		}
 		var raw string
 		param(0, &raw)
 		b, _ := base64.StdEncoding.DecodeString(raw)
@@ -655,7 +715,10 @@ func (c *fakeSolanaRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.sent = append(c.sent, tx)
 		result = tx.Signatures[0].String()
 	case "getSignatureStatuses":
-		result = value([]any{map[string]any{"slot": 5, "confirmations": nil, "err": nil, "confirmationStatus": "confirmed"}})
+		result = value([]any{map[string]any{"slot": 5, "confirmations": nil, "err": c.txErr, "confirmationStatus": "confirmed"}})
+		if c.unseen {
+			result = value([]any{nil})
+		}
 	default:
 		http.Error(w, "unexpected "+req.Method, http.StatusBadRequest)
 		return

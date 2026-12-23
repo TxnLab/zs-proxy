@@ -184,29 +184,35 @@ func printGrant(out io.Writer, v grantView, network string, now time.Time) {
 	if v.grant == nil {
 		fmt.Fprintf(out, "grant:    %s\n", v.id)
 	} else {
-		fmt.Fprintf(out, "grant:    %s — holds %s and backs %d more ticket(s)\n", v.id, usdc(v.grant.Balance), v.grant.FreeSlots)
+		g := v.grant
+		fmt.Fprintf(out, "grant:    %s — holds %s and backs %d more ticket(s)\n", v.id, usdc(g.Balance), g.FreeSlots)
+		if g.DailyLimit != math.MaxUint64 {
+			fmt.Fprintf(out, "today:    %s of %s spent by all its keys\n", usdc(g.SpentToday(uint64(now.Unix()))), usdc(g.DailyLimit))
+		}
 	}
 	if k := v.key; k != nil {
-		// The contract refuses a limit of 0, so an owner who wants none sets the
-		// largest number instead.
-		limit := func(n uint64, limited, unlimited string) string {
-			if n == math.MaxUint64 {
-				return unlimited
-			}
-			return limited
-		}
 		fmt.Fprintf(out, "key:      %s%s spent, %d%s ticket(s) open\n",
-			usdc(k.TotalSpent), limit(k.TotalLimit, " of "+usdc(k.TotalLimit), ""),
-			k.OpenTickets, limit(k.MaxOpenTickets, fmt.Sprintf(" of %d", k.MaxOpenTickets), ""))
+			usdc(k.TotalSpent), limitText(k.TotalLimit, " of "+usdc(k.TotalLimit), ""),
+			k.OpenTickets, limitText(k.MaxOpenTickets, fmt.Sprintf(" of %d", k.MaxOpenTickets), ""))
 		fmt.Fprintf(out, "limits:   %s, %s, until %s\n",
-			limit(k.MaxPerTicket, usdc(k.MaxPerTicket)+" a ticket", "any amount a ticket"),
-			limit(k.DailyLimit, usdc(k.DailyLimit)+" a day", "any amount a day"), unixDate(k.ExpiresAt))
+			limitText(k.MaxPerTicket, usdc(k.MaxPerTicket)+" a ticket", "any amount a ticket"),
+			limitText(k.DailyLimit, fmt.Sprintf("%s a day (%s used)", usdc(k.DailyLimit), usdc(k.SpentToday(uint64(now.Unix())))), "any amount a day"),
+			unixDate(k.ExpiresAt))
 	}
 	if r := v.refusal(now); r != grant.Allowed {
 		fmt.Fprintf(out, "ready:    no — %s (%s)\n", r.Text(), r)
 		return
 	}
 	fmt.Fprintln(out, "ready:    yes")
+}
+
+// limitText is limited, or unlimited for a limit the owner lifted. The contract
+// refuses a limit of 0, so an owner who wants none sets the largest number.
+func limitText(n uint64, limited, unlimited string) string {
+	if n == math.MaxUint64 {
+		return unlimited
+	}
+	return limited
 }
 
 // unixDate is an expiry on chain, which an owner may set past any calendar.

@@ -329,8 +329,8 @@ zs-proxy proxy start
 - **Any key works,** the keychain wallet's included. Give each agent its own, so its limits
   and its revocation are its own.
 - **`status`** shows the grant's balance, the key's limits and what it has spent. `fund`,
-  `slots`, `withdraw`, `close-deposit` and `wallet opt-in` are for a wallet's own funds, and
-  refuse while a grant is set. Run one with `PROXY_ZS_GRANT_ID=` to reach the wallet again,
+  `slots`, `withdraw`, `close-deposit`, `wallet opt-in` and `grant` are for a wallet's own
+  funds, and refuse while a grant is set. Run one with `PROXY_ZS_GRANT_ID=` to reach the wallet again,
   and with `PROXY_ZS_FEE_PAYER_ADDR=` too if you set one.
 - **Disputes need a fee.** The grant pays for requests, but an agent that disputes a receipt,
   or refunds a stuck ticket itself, sends a transaction of its own. To allow that, load a second
@@ -338,6 +338,35 @@ zs-proxy proxy start
   `PROXY_ZS_PROXY_PAYER_ADDR` naming the agent's. Without one, the agent disputes nothing, and
   a stuck ticket waits for the node or the grant's owner to end it. Its money goes back to the
   grant either way.
+
+### Making a grant
+
+You own the grants your wallet makes. Make one, then list a key on it for each agent:
+
+```sh
+zs-proxy grant create --usdc 20 --expires 30d        # prints the grant's id, such as 42
+zs-proxy grant key add 42 --generate --daily-limit 2 # makes an agent's key and prints it once
+zs-proxy grant key add 42 <address>                  # or lists a key the agent made itself
+zs-proxy grant show 42                               # what it holds, and what each key has spent
+```
+
+`--generate` prints the two variables the agent needs. Its phrase is the whole key and is stored
+nowhere, so put it in the CI's secrets right away. A key with no limits can spend everything the
+grant holds: `--ticket-limit`, `--daily-limit`, `--total-limit`, `--max-open` and `--expires` set
+them, and `grant key update` changes them later. A key stops when the grant did at the time you
+listed it, so after you extend the grant, extend its keys too.
+
+The grant also holds a small deposit of ALGO or SOL, which stores its open tickets (`--slots`, 10
+by default) and comes back when it closes.
+
+To stop an agent, `zs-proxy grant key revoke 42 <address>` cuts it off at once. To take everything
+back:
+
+```sh
+zs-proxy grant revoke 42          # stops every key for good, returns the unspent USDC
+zs-proxy grant recover 42 --all   # ends tickets an agent left open, once their deadlines pass
+zs-proxy grant close 42           # deletes the grant and its keys, returns the rest
+```
 
 ## Command reference
 
@@ -370,6 +399,11 @@ zs-proxy close-deposit                                 # close the pool and refu
 # tickets
 zs-proxy tickets                                       # open escrow tickets and what can resolve them
 zs-proxy tickets get <ticket-id> | recover [ticket-id] # inspect / resolve one ticket
+
+# spending grants, for agents that pay from this wallet's USDC
+zs-proxy grant create | list | show | fund | update    # make and manage grants
+zs-proxy grant key add | update | revoke | delete      # the agent keys on a grant, and their limits
+zs-proxy grant withdraw | revoke | recover | close     # take the money back
 
 # inspection
 zs-proxy config path | print-effective                 # resolved config path / merged config

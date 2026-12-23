@@ -423,7 +423,8 @@ func applyTargets(cmd *cobra.Command, targets []connect.Integration, ep connect.
 // confirmYesNo asks a [Y/n] (default-yes) or [y/N] question, honoring assumeYes
 // and non-TTY (which take the default).
 func confirmYesNo(cmd *cobra.Command, prompt string, defaultYes, assumeYes bool) bool {
-	if assumeYes || !term.IsTerminal(int(os.Stdin.Fd())) {
+	in, asks := promptInput()
+	if assumeYes || !asks {
 		return true
 	}
 	suffix := " [y/N]: "
@@ -431,10 +432,16 @@ func confirmYesNo(cmd *cobra.Command, prompt string, defaultYes, assumeYes bool)
 		suffix = " [Y/n]: "
 	}
 	fmt.Fprint(cmd.OutOrStdout(), prompt+suffix)
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	line, _ := bufio.NewReader(in).ReadString('\n')
 	ans := strings.ToLower(strings.TrimSpace(line))
 	if ans == "" {
 		return defaultYes
 	}
 	return ans == "y" || ans == "yes"
+}
+
+// promptInput is where confirmYesNo reads an answer, and whether someone is
+// there to give one. A variable so a test can answer.
+var promptInput = func() (in io.Reader, asks bool) {
+	return os.Stdin, term.IsTerminal(int(os.Stdin.Fd()))
 }

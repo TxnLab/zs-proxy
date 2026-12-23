@@ -114,6 +114,10 @@ func TestOwnFundsCommandsRefuseOnAGrant(t *testing.T) {
 	isolateWalletState(t)
 	for _, args := range [][]string{
 		{"fund"}, {"slots"}, {"slots", "5"}, {"withdraw", "1"}, {"close-deposit"}, {"wallet", "opt-in"},
+		{"grant", "create", "--usdc", "1"}, {"grant", "list"}, {"grant", "show", "1"}, {"grant", "fund", "1", "--usdc", "1"},
+		{"grant", "update", "1", "--expires", "1d"}, {"grant", "withdraw", "1", "--usdc", "1"}, {"grant", "revoke", "1"},
+		{"grant", "close", "1"}, {"grant", "tickets", "1"}, {"grant", "recover", "1", "--all"}, {"grant", "key", "add", "1", "--generate"},
+		{"grant", "key", "update", "1", "A", "--expires", "1d"}, {"grant", "key", "revoke", "1", "A"}, {"grant", "key", "delete", "1", "A"},
 	} {
 		for _, rail := range []struct{ network, id string }{
 			{"testnet", "42"}, {"solana-devnet", zsescrow.ProgramID.String()},
@@ -149,8 +153,10 @@ func TestOwnFundsCommandsRefuseOnAGrant(t *testing.T) {
 func testGrantView(now time.Time) grantView {
 	return grantView{
 		id: "42", agent: "AGENT", decimals: 6,
-		grant: &grant.Grant{Active: true, ExpiresAt: uint64(now.Unix()) + 86_400, DailyLimit: 1_000_000, Balance: 12_500_000, FreeSlots: 7},
+		grant: &grant.Grant{Active: true, ExpiresAt: uint64(now.Unix()) + 86_400, DailyLimit: 1_000_000, Balance: 12_500_000, FreeSlots: 7,
+			WindowStart: uint64(now.Unix()) - 3_600, WindowSpent: 300_000},
 		key: &grant.Key{Active: true, ExpiresAt: 1_900_000_000, MaxPerTicket: 100_000, DailyLimit: 500_000,
+			WindowStart: uint64(now.Unix()) - 3_600, WindowSpent: 200_000,
 			TotalLimit: 20_000_000, TotalSpent: 4_000_000, MaxOpenTickets: 10, OpenTickets: 3},
 	}
 }
@@ -168,8 +174,9 @@ func TestPrintGrant(t *testing.T) {
 		"address:  AGENT (agent key)",
 		"network:  testnet",
 		"grant:    42 — holds 12.500000 USDC and backs 7 more ticket(s)",
+		"today:    0.300000 USDC of 1.000000 USDC spent by all its keys",
 		"key:      4.000000 USDC of 20.000000 USDC spent, 3 of 10 ticket(s) open",
-		"limits:   0.100000 USDC a ticket, 0.500000 USDC a day, until 2030-03-17T17:46:40Z",
+		"limits:   0.100000 USDC a ticket, 0.500000 USDC a day (0.200000 USDC used), until 2030-03-17T17:46:40Z",
 		"ready:    yes",
 		"",
 	}, "\n")
@@ -193,9 +200,15 @@ func TestPrintGrant(t *testing.T) {
 	// The largest number is how an owner sets no limit.
 	got = render(func(v *grantView) {
 		v.key.MaxPerTicket, v.key.DailyLimit, v.key.TotalLimit, v.key.MaxOpenTickets = math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64
+		v.grant.DailyLimit = math.MaxUint64
 	})
-	if !strings.Contains(got, "key:      4.000000 USDC spent, 3 ticket(s) open\nlimits:   any amount a ticket, any amount a day, until 2030") {
+	if !strings.Contains(got, "key:      4.000000 USDC spent, 3 ticket(s) open\nlimits:   any amount a ticket, any amount a day, until 2030") || strings.Contains(got, "today:") {
 		t.Errorf("no limits:\n%s", got)
+	}
+	// A window that ended counts for nothing.
+	got = render(func(v *grantView) { v.grant.WindowStart, v.key.WindowStart = 1, 1 })
+	if !strings.Contains(got, "today:    0.000000 USDC of") || !strings.Contains(got, "(0.000000 USDC used)") {
+		t.Errorf("yesterday's spending:\n%s", got)
 	}
 }
 
