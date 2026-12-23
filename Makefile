@@ -17,9 +17,8 @@ VERSION_LDFLAGS := \
 	-X github.com/TxnLab/zs-proxy/internal/build.Version=$(VERSION) \
 	-X github.com/TxnLab/zs-proxy/internal/build.Commit=$(COMMIT)
 
-# Container image tag for `make docker` (the Dockerfile stamps VERSION/COMMIT
-# itself). The image is not a release artifact — releases ship the signed
-# binaries; see README "Docker".
+# Container image tag for `make docker`, a local build of this checkout. The
+# published image is built by .github/workflows/release-docker.yml on each tag.
 IMAGE ?= zs-proxy:$(VERSION)
 
 # Release archives build on the newest patch of go.mod's Go minor, not on
@@ -60,11 +59,12 @@ signed: | $(OUT_DIR)
 	  -o $(OUT_DIR)/zs-proxy .
 	MACOS_SIGN_IDENTITY="$(MACOS_SIGN_IDENTITY)" ./scripts/sign-macos.sh $(OUT_DIR)/zs-proxy
 
-# Lint the public installer and the release toolchain resolver. Not scripts/*.sh:
-# the three macOS release scripts predate this and haven't been triaged, and a
-# lint that is red on arrival gets ignored. CI runs the same command.
+# Lint the public installer, the release toolchain resolver and the image smoke
+# test. Not scripts/*.sh: the three macOS release scripts predate this and
+# haven't been triaged, and a lint that is red on arrival gets ignored. CI runs
+# the same command.
 lint-sh:
-	shellcheck scripts/install.sh scripts/release-toolchain.sh
+	shellcheck scripts/install.sh scripts/release-toolchain.sh scripts/docker-smoke.sh
 
 # Create a self-signed code-signing identity for local signed builds (macOS).
 dev-cert:

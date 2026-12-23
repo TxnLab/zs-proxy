@@ -1,13 +1,17 @@
 # syntax=docker/dockerfile:1
 
-# Container image for the zs-proxy payer. Build from a checkout of this repo:
+# Container image for the zs-proxy payer, published multi-arch on every
+# release as ghcr.io/txnlab/zs-proxy (.github/workflows/release-docker.yml).
+# To build one from a checkout instead:
 #
 #   docker build -t zs-proxy:local .
 #   docker buildx build --platform linux/amd64,linux/arm64 -t zs-proxy:local .
 #
-# The image is not a release artifact — releases ship signed binaries (see
-# RELEASE.md). This is the route for running the payer beside an agent that is
-# itself in Docker, or on a host you don't want to install onto.
+# This is the route for running the payer beside an agent that is itself in
+# Docker, or on a host you don't want to install onto.
+#
+# Both bases are pinned by digest, so a tag moved upstream can't change what a
+# rebuild of the same commit contains. Dependabot proposes the bumps.
 
 # ---------------------------------------------------------------------------
 # build
@@ -15,7 +19,15 @@
 # Runs on the builder's native arch and cross-compiles, since linux is pure Go:
 # the only keystore backend a container can open is the encrypted file, so
 # CGO stays off and GOARCH is the target's.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
+
+# The base's digest freezes its Go patch, so the release workflow passes the
+# newest patch of the minor (scripts/release-toolchain.sh, as `make release`
+# does) and the go command fetches it, checked against the Go checksum
+# database. It has to be an ENV: the base sets GOTOOLCHAIN=local, and an image
+# ENV outranks a build ARG of the same name.
+ARG GO_TOOLCHAIN=local
+ENV GOTOOLCHAIN=${GO_TOOLCHAIN}
 
 # Stamped the way .goreleaser.yaml stamps the release binaries, except for the
 # keystore backend: a container has no Secret Service to hold the key, so a
@@ -46,7 +58,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 # ---------------------------------------------------------------------------
 # runtime
 # ---------------------------------------------------------------------------
-FROM alpine:3.22
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # CA roots for the outbound HTTPS the proxy makes (algod/RPC, operators,
 # GitHub for the update check). BusyBox already provides the `wget` the
@@ -89,7 +101,7 @@ EXPOSE 9376
 
 # ENTRYPOINT is the binary, not the start command, so wallet / status / tickets
 # run in the same image and against the same volume:
-#   docker run --rm -it -v zs-data:/data zs-proxy:local wallet show
+#   docker run --rm -it -v zs-data:/data ghcr.io/txnlab/zs-proxy wallet show
 ENTRYPOINT ["zs-proxy"]
 # --foreground: the detached daemon form would fork and leave the container
 # with nothing in the foreground. As PID 1 the process takes SIGTERM directly,

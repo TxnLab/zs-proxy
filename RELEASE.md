@@ -58,6 +58,7 @@ MACOS_SIGN_IDENTITY="zerosignal Local Dev" SIGN_NO_TIMESTAMP=1 make signed
 | `txnlab/zs-proxy` | public | source; signed binaries + `install.sh` in Releases | you run `make release` here; cask/scoop/installer download URLs point here |
 | `txnlab/homebrew-tap` | public | `Casks/zs-proxy.rb` | `brew install txnlab/tap/zs-proxy` |
 | `txnlab/scoop-bucket` | public | `zs-proxy.json` manifest | `scoop install zs-proxy` (Windows) |
+| `ghcr.io/txnlab/zs-proxy` | public | multi-arch container image | pushed by `.github/workflows/release-docker.yml` when the tag is pushed; nothing in `make release` touches it |
 
 The `zerosignal.ai/install.sh` redirect is served by the zerosignal.ai web app's
 deploy, not from here — see [The install script](#the-install-script).
@@ -317,6 +318,19 @@ On a macOS host, with the Developer ID setup above done:
 
    This matters more than the other assets: `latest/download` means the script
    in *this* release is live for everyone the instant it publishes.
+
+   And confirm the image the tag push started (the `publish-docker-image` run in
+   the Actions tab) pushed and attested:
+
+   ```bash
+   gh run list --repo txnlab/zs-proxy --workflow release-docker.yml --limit 1
+   docker buildx imagetools inspect ghcr.io/txnlab/zs-proxy:vX.Y.Z   # amd64 + arm64
+   ```
+
+   The image builds from the tag, not from your checkout, so it goes out even if
+   `make release` fails; a tag pushed by mistake still publishes one. The first
+   push ever creates the package **private**: make it public once in the
+   package's settings, or pulls outside the org are refused.
 
 ## Discord release announcement
 
