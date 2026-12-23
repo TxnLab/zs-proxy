@@ -177,14 +177,17 @@ Every wallet and ticket command runs in the same image against the same volume, 
 
 Each published image carries a signed build provenance record naming the commit and the
 workflow that built it. Check one before you run it; pin the workflow and the tag, or any
-workflow in the repository passes:
+workflow in the repository passes. It prints nothing and exits 0 when the image checks out:
 
 ```sh
 gh attestation verify oci://ghcr.io/txnlab/zs-proxy:vX.Y.Z \
-  --repo txnlab/zs-proxy --deny-self-hosted-runners \
-  --signer-workflow txnlab/zs-proxy/.github/workflows/release-docker.yml \
+  --repo TxnLab/zs-proxy --deny-self-hosted-runners \
+  --signer-workflow TxnLab/zs-proxy/.github/workflows/release-docker.yml \
   --source-ref refs/tags/vX.Y.Z
 ```
+
+Write the owner as `TxnLab`: `--signer-workflow` is matched case-sensitively against the
+signing certificate, which records the organization's own spelling.
 
 To build the image yourself instead, from a checkout: `make docker IMAGE=zs-proxy:local` (or
 `docker build -t zs-proxy:local .`), then use `zs-proxy:local` in place of the published name.
