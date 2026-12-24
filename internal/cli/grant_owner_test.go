@@ -300,8 +300,13 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	out, sent = run("revoke", "42", "--yes")
 	wantCalls(t, sent, "revokeGrant 42", "withdrawGrant 42 900000 115300")
 	wantOutput(t, out, []string{"✔ revoked", "✔ withdrew 0.900000 USDC and 0.115300 ALGO", "zs-proxy grant close 42"}, nil)
+	groups := 0
+	a.onSend = func() { groups++ }
 	_, sent = run("close", "42", "--yes")
-	wantCalls(t, sent, "revokeGrant 42", "deleteGrantKey 42 "+agent, "closeGrant 42")
+	wantCalls(t, sent, "deleteGrantKey 42 "+agent, "closeGrant 42")
+	if groups != 1 {
+		t.Errorf("close sent %d groups, want 1", groups)
+	}
 
 	// A ticket opened before the revoke landed took its price from the balance.
 	box := a.boxes[string(escrow.GrantBoxKey(42))]
@@ -437,7 +442,7 @@ func TestGrantOwnerCommands_Unconfirmed(t *testing.T) {
 		{"key revoke 42 " + agent, "run this again"},
 		{"key delete 42 " + agent, look},
 		{"revoke 42", "run `zs-proxy grant revoke 42` again"},
-		{"close 42", "wait two minutes, then run `zs-proxy grant close 42` again, which carries on from there. If it then finds no such grant, this one closed it"},
+		{"close 42", "wait two minutes, then run `zs-proxy grant close 42` again. If it then finds no such grant, this one closed it"},
 	} {
 		out, err := runCLI(t, config, append([]string{"grant"}, strings.Fields(tc.args)...)...)
 		sent := a.takeSent()
@@ -481,62 +486,131 @@ func TestGrantOwnerCommands_Refused(t *testing.T) {
 	}
 }
 
-// Close is several calls, and the first stops the grant for good, so one that
-// ends early says what it left.
+// A close that fails says what is left of the grant. With more keys than one
+// group deletes it is several calls, and the first stops the grant for good.
 func TestGrantClose_SaysWhereItStopped(t *testing.T) {
 	const (
-		left  = "grant 42 is revoked but not closed, with 1 key(s), 0.900000 USDC and 0.115300 ALGO of free storage still in it: "
-		again = "run `zs-proxy grant close 42` again, which carries on from there"
+		many      = "grant 42 is revoked but not closed, with 16 key(s), 0.900000 USDC and 0.115300 ALGO of free storage still in it: "
+		blind     = "the close may have worked, but spending grant 42 can't be read to see: "
+		blindMany = "grant 42 may be revoked by now, and some of its keys deleted, but it can't be read to see: "
+
+		again = "run `zs-proxy grant close 42` again"
 		late  = "→ wait two minutes, then " + again + ". If it then finds no such grant, this one closed it"
 	)
 	down := func(status int) func(*ownedGrant, int) {
 		return func(g *ownedGrant, _ int) { g.unconfirmed, g.boxStatus = true, status }
 	}
+	refuse := func(g *ownedGrant, _ int) { g.refuse = func() string { return "overspend" } }
 	for name, tc := range map[string]struct {
-		// landed runs as the nth group lands.
+		// before runs with the grant as it is made, and landed as the nth group
+		// lands.
+		before func(g *ownedGrant)
 		landed func(g *ownedGrant, n int)
-		sent   int
+		keys   int // 0 for the grant's own one
+		sent   []string
 		want   []string // in the error, none for a close that worked
+		not    string   // in neither the error nor the output
 	}{
-		"a ticket opened before the revoke landed": {
-			landed: func(g *ownedGrant, _ int) { copy(g.grant[33+2*8:], be(1)) },
-			sent:   1,
-			// The ticket holds the deposit.
-			want: []string{strings.Replace(left, "0.115300 ALGO", "0.000000 ALGO", 1), "zs-proxy grant recover 42 --all"},
+		"refused": {
+			before: func(g *ownedGrant) { refuse(g, 0) },
+			want:   []string{"overspend"},
+			not:    "→",
 		},
-		"a key's deletion is refused": {
-			landed: func(g *ownedGrant, _ int) { g.refuse = func() string { return "overspend" } },
-			sent:   1,
-			want:   []string{left, "overspend", "→ " + again},
+		"refused, on a grant revoked before": {
+			before: func(g *ownedGrant) { g.grant[grantStatusAt] = statusRevoked; refuse(g, 0) },
+			want:   []string{"overspend"},
+			not:    "→",
 		},
-		"a key's deletion isn't seen to confirm": {
-			landed: func(g *ownedGrant, n int) { g.unconfirmed = n == 2 },
-			sent:   2,
-			want:   []string{left, late},
+		"not seen to confirm, on a grant revoked before": {
+			before: func(g *ownedGrant) { g.grant[grantStatusAt] = statusRevoked },
+			landed: func(g *ownedGrant, _ int) { g.unconfirmed = true },
+			sent:   []string{"deleteGrantKey", "closeGrant"},
+			want:   []string{strings.Replace(many, "16 key", "1 key", 1), late},
+		},
+		"not seen to confirm": {
+			landed: func(g *ownedGrant, _ int) { g.unconfirmed = true },
+			sent:   []string{"deleteGrantKey", "closeGrant"},
+			want:   []string{late},
+			not:    "revoked",
 		},
 		// Only algod can say that there is no grant.
 		"a gateway answers 404 for everything": {
 			landed: down(http.StatusNotFound),
-			sent:   1,
-			want:   []string{"grant 42 may be revoked by now, and some of its keys deleted: ", late},
+			sent:   []string{"deleteGrantKey", "closeGrant"},
+			want:   []string{blind, late},
 		},
 		"the node goes down": {
 			landed: down(http.StatusServiceUnavailable),
-			sent:   1,
-			want:   []string{"grant 42 may be revoked by now, and some of its keys deleted: ", late},
+			sent:   []string{"deleteGrantKey", "closeGrant"},
+			want:   []string{blind, late},
 		},
 		"the grant went, unseen": {
-			landed: func(g *ownedGrant, n int) {
-				if n == 3 {
-					g.unconfirmed = true
-					delete(g.boxes, string(escrow.GrantBoxKey(42)))
-				}
+			landed: func(g *ownedGrant, _ int) {
+				g.unconfirmed = true
+				delete(g.boxes, string(escrow.GrantBoxKey(42)))
 			},
-			sent: 3,
+			sent: []string{"deleteGrantKey", "closeGrant"},
+		},
+
+		"as many keys as one group deletes, refused on a grant revoked before": {
+			before: func(g *ownedGrant) { g.grant[grantStatusAt] = statusRevoked; refuse(g, 0) },
+			keys:   15,
+			want:   []string{"overspend"},
+			not:    "→",
+		},
+		"many keys, and a ticket opened since the question": {
+			before: func(g *ownedGrant) { g.onRead = func() { copy(g.grant[33+2*8:], be(1)) } },
+			keys:   16,
+			want:   []string{"tickets are still open", "zs-proxy grant recover 42 --all"},
+			not:    "revoked",
+		},
+		"many keys, and a ticket opened before the revoke landed": {
+			landed: func(g *ownedGrant, _ int) { copy(g.grant[33+2*8:], be(1)) },
+			keys:   16,
+			sent:   []string{"revokeGrant"},
+			// The ticket holds the deposit.
+			want: []string{strings.Replace(many, "0.115300 ALGO", "0.000000 ALGO", 1), "zs-proxy grant recover 42 --all"},
+		},
+		"many keys, and no reads after the revoke": {
+			landed: func(g *ownedGrant, _ int) { g.boxStatus = http.StatusForbidden },
+			keys:   16,
+			sent:   []string{"revokeGrant"},
+			want:   []string{blindMany, "→ " + again},
+			not:    "wait two minutes",
+		},
+		"many keys, and the node goes down": {
+			landed: down(http.StatusServiceUnavailable),
+			keys:   16,
+			sent:   []string{"revokeGrant"},
+			want:   []string{blindMany, late},
+		},
+		"many keys, and the revoke is refused": {
+			before: func(g *ownedGrant) { refuse(g, 0) },
+			keys:   16,
+			want:   []string{"overspend"},
+			not:    "→",
+		},
+		"many keys, and a deletion is refused": {
+			landed: refuse,
+			keys:   16,
+			sent:   []string{"revokeGrant"},
+			want:   []string{many, "overspend", "→ " + again},
+		},
+		"many keys, and a deletion isn't seen to confirm": {
+			landed: func(g *ownedGrant, n int) { g.unconfirmed = n == 2 },
+			keys:   16,
+			sent:   []string{"revokeGrant", "deleteGrantKey"},
+			want:   []string{many, late},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newOwnedGrant(t)
+			for i := 1; i < tc.keys; i++ {
+				g.boxes[string(escrow.GrantKeyBoxKey(42, types.Address{byte(i)}))] = slices.Clone(g.key)
+			}
+			if tc.before != nil {
+				tc.before(g)
+			}
 			// Long for a loopback read, and short of the transport's retries.
 			prev := closeReadTimeout
 			closeReadTimeout = time.Second
@@ -545,20 +619,28 @@ func TestGrantClose_SaysWhereItStopped(t *testing.T) {
 			var n int
 			g.onSend = func() {
 				n++
-				g.grant[grantStatusAt] = statusRevoked
+				if tc.keys > 0 {
+					g.grant[grantStatusAt] = statusRevoked
+				}
 				tc.landed(g, n)
 			}
 			out, sent, err := g.run(t, "close 42 --yes")
 			if took := time.Since(began); took > 10*time.Second {
 				t.Errorf("took %v", took)
 			}
-			wantCalls(t, sent, []string{"revokeGrant 42", "deleteGrantKey 42 " + g.agent, "closeGrant 42"}[:tc.sent]...)
+			for i, call := range sent {
+				sent[i], _, _ = strings.Cut(call, " ")
+			}
+			wantCalls(t, sent, tc.sent...)
 			if tc.want == nil {
 				if err != nil {
 					t.Errorf("%v; want a close that worked", err)
 				}
-				wantOutput(t, out, []string{"✔ closed spending grant 42, though its last call wasn't seen to confirm"}, nil)
+				wantOutput(t, out, []string{"✔ closed spending grant 42, though the call wasn't seen to confirm"}, nil)
 				return
+			}
+			if tc.not != "" && strings.Contains(fmt.Sprint(out, err), tc.not) {
+				t.Errorf("%v\n%s\nhas %q", err, out, tc.not)
 			}
 			for _, s := range tc.want {
 				if err == nil || !strings.Contains(err.Error(), s) {
@@ -582,7 +664,7 @@ func TestGrantClose_NeverGoesAheadUnasked(t *testing.T) {
 	if _, sent, err := g.run(t, "close 42"); err == nil || !strings.Contains(err.Error(), "zs-proxy grant recover 42 --all") || asked != 0 || len(sent) != 0 {
 		t.Errorf("with a ticket open: %v, asked %d times, sent %q", err, asked, sent)
 	}
-	if _, sent, err := g.run(t, "close 42"); err != nil || asked != 1 || len(sent) != 3 {
+	if _, sent, err := g.run(t, "close 42"); err != nil || asked != 1 || len(sent) != 2 {
 		t.Errorf("with none open: %v, asked %d times, sent %q", err, asked, sent)
 	}
 }
@@ -626,7 +708,7 @@ func TestGrantEndings_NeedNoOptInForNothing(t *testing.T) {
 		}
 		want := []string{"revokeGrant 42", "withdrawGrant 42 0 115300"}
 		if end == "close" {
-			want = []string{"revokeGrant 42", "deleteGrantKey 42 " + g.agent, "closeGrant 42"}
+			want = []string{"deleteGrantKey 42 " + g.agent, "closeGrant 42"}
 		}
 		wantCalls(t, sent, want...)
 	}
@@ -902,7 +984,26 @@ func TestGrantOwnerCommands_Solana(t *testing.T) {
 	_, sent = run("revoke", id.String())
 	wantCalls(t, sent, "revoke_grant", fmt.Sprintf("withdraw_grant 900000 %d", slot))
 	_, sent = run("close", id.String())
-	wantCalls(t, sent, "revoke_grant", "delete_grant_key", "close_grant")
+	wantCalls(t, sent, "delete_grant_key", "close_grant")
+
+	// A ticket opened while the question waited refuses the close, before it is
+	// sent or once it landed. Nothing changed, so it isn't one to look up, and
+	// that needs no read to tell.
+	open := fmt.Sprintf(`{"InstructionError":[0,{"Custom":%d}]}`, zsescrow.ErrKeyHasOpenTickets)
+	for name, set := range map[string]func(){
+		"preflight":                func() { c.refuse = `{"err":` + open + `}` },
+		"landed":                   func() { c.txErr = json.RawMessage(open) },
+		"landed, and no reads now": func() { c.txErr, c.blind = json.RawMessage(open), true },
+	} {
+		set()
+		_, err := runCLI(t, config, "grant", "close", id.String(), "--yes")
+		if err == nil || !strings.Contains(err.Error(), "tickets are still open") || !strings.Contains(err.Error(), "zs-proxy grant recover "+id.String()+" --all") ||
+			strings.Contains(err.Error(), "wait two minutes") || strings.Contains(err.Error(), "revoked") || strings.Contains(err.Error(), "may have worked") {
+			t.Errorf("close with a ticket opened since, %s: %v", name, err)
+		}
+		c.refuse, c.txErr, c.blind = "", nil, false
+		c.takeSent()
+	}
 
 	// The wallet's account has rent of its own to keep, so holding the key's and
 	// a fee isn't enough.

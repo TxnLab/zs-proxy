@@ -835,7 +835,7 @@ func newGrantCloseCmd() *cobra.Command {
 		if g.OpenTickets > 0 {
 			return openTicketsHint(id, fmt.Errorf("%w: %d on spending grant %s", zs.ErrGrantHasTickets, g.OpenTickets, id))
 		}
-		// Before its keys go, which an unpayable balance would only then stop.
+		// The chain would refuse to pay it out, without saying how to fix that.
 		if g.Balance > 0 {
 			if err := e.takesUSDC(ctx); err != nil {
 				return err
@@ -847,7 +847,7 @@ func newGrantCloseCmd() *cobra.Command {
 		}
 		txid, err := e.Close(ctx, id)
 		if err != nil {
-			return e.closeStopped(ctx, out, id, txid, err)
+			return e.closeStopped(ctx, out, g, txid, err)
 		}
 		done(out, txid, "closed spending grant "+id)
 		return nil
@@ -861,20 +861,29 @@ func newGrantCloseCmd() *cobra.Command {
 // shortens it.
 var closeReadTimeout = 10 * time.Second
 
-// closeStopped says where a close that failed left the grant. Close is several
-// calls, and the first revokes the grant for good, so its error alone can read
-// as if nothing had happened. txid is the call that went out, or may have, and
-// wasn't seen to work, empty when none did.
-func (e *grantOwnerEnv) closeStopped(ctx context.Context, out io.Writer, id, txid string, err error) error {
+// closeStopped says where a close that failed left the grant. One that wasn't
+// seen to confirm may have worked. With more keys than one group deletes, Close
+// is several calls, and the first revokes the grant for good, so its error alone
+// can read as if nothing had happened. before is the grant as last read, and
+// txid the call that went out, or may have, and wasn't seen to work, empty when
+// none did.
+func (e *grantOwnerEnv) closeStopped(ctx context.Context, out io.Writer, before *zs.OwnedGrant, txid string, err error) error {
+	id, several := before.ID, len(before.Keys) > zs.GrantCloseKeys
+	if !several && (txid == "" || errors.Is(err, zs.ErrGrantHasTickets)) {
+		// The chain refused the one group, so nothing changed.
+		return openTicketsHint(id, err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, closeReadTimeout)
 	defer cancel()
 	g, rerr := e.Grant(ctx, id)
 	switch {
 	case errors.Is(rerr, zs.ErrGrantNotFound):
-		fmt.Fprintf(out, "✔ closed spending grant %s, though its last call wasn't seen to confirm\n", id)
+		fmt.Fprintf(out, "✔ closed spending grant %s, though the call wasn't seen to confirm\n", id)
 		return nil
+	case rerr != nil && several:
+		err = fmt.Errorf("spending grant %s may be revoked by now, and some of its keys deleted, but it can't be read to see: %w", id, err)
 	case rerr != nil:
-		err = fmt.Errorf("spending grant %s may be revoked by now, and some of its keys deleted: %w", id, err)
+		err = fmt.Errorf("the close may have worked, but spending grant %s can't be read to see: %w", id, err)
 	case !g.Active:
 		err = fmt.Errorf("spending grant %s is revoked but not closed, with %d key(s), %s and %s of free storage still in it: %w",
 			id, len(g.Keys), e.usdc(g.Balance), e.coin(g.FreeDeposit), err)
@@ -884,7 +893,7 @@ func (e *grantOwnerEnv) closeStopped(ctx context.Context, out io.Writer, id, txi
 	if errors.Is(err, zs.ErrGrantHasTickets) {
 		return openTicketsHint(id, err)
 	}
-	again := fmt.Sprintf("run `zs-proxy grant close %s` again, which carries on from there", id)
+	again := fmt.Sprintf("run `zs-proxy grant close %s` again", id)
 	if txid != "" {
 		again = settled + again + ". If it then finds no such grant, this one closed it and everything is back in the wallet"
 	}

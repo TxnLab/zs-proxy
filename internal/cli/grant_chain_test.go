@@ -708,6 +708,8 @@ type fakeSolanaRPC struct {
 	txErr json.RawMessage
 	// unseen reports no status for one, past the height it could land at.
 	unseen bool
+	// blind refuses account reads once a transaction is sent.
+	blind bool
 }
 
 type solanaAccount struct {
@@ -770,6 +772,10 @@ func (c *fakeSolanaRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"data": []string{base64.StdEncoding.EncodeToString(a.data), "base64"}}
 	}
 	value := func(v any) map[string]any { return map[string]any{"context": map[string]int{"slot": 5}, "value": v} }
+	if c.blind && len(c.sent) > 0 && (req.Method == "getAccountInfo" || req.Method == "getProgramAccounts") {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	var result any
 	var addr string
 	switch req.Method {
