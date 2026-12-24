@@ -639,7 +639,7 @@ func runRecover(ctx context.Context, out io.Writer, rt *runtimeEnv, views []tick
 
 	// Signing path: needs the keystore and the cached treasury address that
 	// RefreshConfig loads (settleLapsed and refundInactive both reference it).
-	ks, err := buildKeystore(ctx)
+	ks, err := buildKeystore(ctx, rt.cfg)
 	if err != nil {
 		return err
 	}

@@ -290,7 +290,8 @@ zs-proxy fund --wait                 # fund that wallet: deposit address + QR, t
   machine and use `wallet new` there.
 - **Servers and CI:** set any `*_MNEMONIC` environment variable (a 24- or 25-word phrase),
   or `ZS_MNEMONIC_URLS` to load it from AWS, GCP, or Azure secret stores. `proxy start`
-  then skips wallet setup entirely. The `status`, `fund`, `slots`, and `doctor` commands
+  then skips wallet setup entirely. An agent on a [spending grant](#paying-from-a-spending-grant)
+  needs only `ZS_GRANT_TOKEN`. The `status`, `fund`, `slots`, and `doctor` commands
   read only the keychain wallet, so they don't work with an env mnemonic, except `status`
   and `doctor` on a spending grant. An installed
   service doesn't inherit your shell's environment either, so `install-service` refuses
@@ -313,31 +314,34 @@ the phrase with `zs-proxy wallet export`.
 ## Paying from a spending grant
 
 A spending grant lets a CI job, a server or any other agent pay for requests with money that
-isn't in its account. The grant's owner puts USDC in the grant and lists the agent's address
-on it, with a limit per ticket, per day and in total, and an expiry. The agent holds only a
-key: it needs no USDC, no ALGO or SOL, and no `zs-proxy fund`. The owner can revoke the key
-at any time.
+isn't in its account. The grant's owner puts USDC in the grant and gives the agent a **grant
+token**: one string that holds the network, the grant and a key made for that agent, with a
+limit per ticket, per day and in total, and an expiry. The agent needs no wallet, no USDC, no
+ALGO or SOL, and no `zs-proxy fund`. The owner can revoke the key at any time.
 
 ```sh
-export AGENT_MNEMONIC="…"        # the agent's own phrase, from the CI's secrets
-export PROXY_ZS_GRANT_ID=42      # the grant: a number on Algorand, an address on Solana
-zs-proxy wallet address          # the address the owner lists on the grant
+export ZS_GRANT_TOKEN="zsg1:…"   # from the grant's owner, kept in the CI's secrets
 zs-proxy doctor                  # does the grant pay for this key?
 zs-proxy proxy start
 ```
 
-- **Any key works,** the keychain wallet's included. Give each agent its own, so its limits
-  and its revocation are its own.
+- **The token is a secret.** Whoever has it can spend from the grant within that key's limits.
+  Give each agent its own, so its limits and its revocation are its own. The proxy reads it
+  from the environment only, never from `config.yaml`.
+- **A config that names something else is refused,** such as another network, grant or
+  `proxy_payer_addr`. A wallet on the same machine isn't used or unlocked.
 - **`status`** shows the grant's balance, the key's limits and what it has spent. `fund`,
   `slots`, `withdraw`, `close-deposit`, `wallet opt-in` and `grant` are for a wallet's own
-  funds, and refuse while a grant is set. Run one with `PROXY_ZS_GRANT_ID=` to reach the wallet again,
+  funds, and refuse while a grant is set. Run one with `ZS_GRANT_TOKEN=` to reach the wallet again,
   and with `PROXY_ZS_FEE_PAYER_ADDR=` too if you set one.
 - **Disputes need a fee.** The grant pays for requests, but an agent that disputes a receipt,
   or refunds a stuck ticket itself, sends a transaction of its own. To allow that, load a second
-  key that holds a little ALGO or SOL and name it in `PROXY_ZS_FEE_PAYER_ADDR`, with
-  `PROXY_ZS_PROXY_PAYER_ADDR` naming the agent's. Without one, the agent disputes nothing, and
-  a stuck ticket waits for the node or the grant's owner to end it. Its money goes back to the
-  grant either way.
+  key that holds a little ALGO or SOL and name it in `PROXY_ZS_FEE_PAYER_ADDR`. Without one, the
+  agent disputes nothing, and a stuck ticket waits for the node or the grant's owner to end it.
+  Its money goes back to the grant either way.
+- **An agent can make its own key instead,** so that no one else ever holds it. Set its phrase in
+  any `*_MNEMONIC` variable and the grant in `PROXY_ZS_GRANT_ID` (a number on Algorand, an address
+  on Solana), and send the owner the address `zs-proxy wallet address` prints, to list on the grant.
 
 ### Making a grant
 
@@ -345,13 +349,13 @@ You own the grants your wallet makes. Make one, then list a key on it for each a
 
 ```sh
 zs-proxy grant create --usdc 20 --expires 30d        # prints the grant's id, such as 42
-zs-proxy grant key add 42 --generate --daily-limit 2 # makes an agent's key and prints it once
+zs-proxy grant key add 42 --generate --daily-limit 2 # makes an agent's key and prints its grant token
 zs-proxy grant key add 42 <address>                  # or lists a key the agent made itself
 zs-proxy grant show 42                               # what it holds, and what each key has spent
 ```
 
-`--generate` prints the two variables the agent needs. Its phrase is the whole key and is stored
-nowhere, so put it in the CI's secrets right away. A key with no limits can spend everything the
+The grant token is shown once and stored nowhere, so put it in the CI's secrets right away, as
+`ZS_GRANT_TOKEN`. A key with no limits can spend everything the
 grant holds: `--ticket-limit`, `--daily-limit`, `--total-limit`, `--max-open` and `--expires` set
 them, and `grant key update` changes them later. A key stops when the grant did at the time you
 listed it, so after you extend the grant, extend its keys too.

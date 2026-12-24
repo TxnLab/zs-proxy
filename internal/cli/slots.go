@@ -453,7 +453,7 @@ func applySlots(ctx context.Context, out io.Writer, p slotsResize, ex slotsExec)
 // openDepositWallet builds the signing wallet for a pool move. Split out so the
 // keystore is touched only on the paths that actually submit a transaction.
 func openDepositWallet(ctx context.Context, rt *runtimeEnv) (*zs.Wallet, error) {
-	ks, err := buildKeystore(ctx)
+	ks, err := buildKeystore(ctx, rt.cfg)
 	if err != nil {
 		return nil, err
 	}

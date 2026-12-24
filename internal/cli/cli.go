@@ -211,7 +211,7 @@ func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, a
 		if err := bootstrapWallet(cmd, cfg); err != nil {
 			return err
 		}
-	} else if !wallet.DefaultExists() && !hasEnvMnemonic() {
+	} else if !wallet.DefaultExists() && !hasEnvKey() {
 		// Service mode (no TTY): never silently create an unfunded wallet.
 		return errNoServiceWallet(false)
 	}
@@ -250,13 +250,55 @@ func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, a
 // (only when one is configured — checked via the metadata file, so no keychain
 // prompt when there's no wallet), then the env/cloud providers as fallback. An
 // env-only deployment (no zerosignal wallet) yields exactly LoadFromEnv's
-// result, preserving the legacy path.
-func buildKeystore(ctx context.Context) (*keystore.KeyStore, error) {
+// result, preserving the legacy path. With a grant token the wallet comes last,
+// and usually not at all (grantTokenKeys).
+func buildKeystore(ctx context.Context, cfg *config.Config) (*keystore.KeyStore, error) {
 	opts, err := wallet.PayerOptions()
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Zs.GrantToken != nil {
+		keys, env, err := grantTokenKeys(ctx, cfg)
+		if err != nil || app.CheckFeePayer(cfg, keys) == nil {
+			return keys.Keystore, err
+		}
+		opts.EnvKeys = env
+	}
 	return sdkwallet.LoadKeys(ctx, opts)
+}
+
+// grantTokenKeys are the keys cfg's grant token gives without opening a wallet:
+// the agent's, and beside a fee payer the environment's, which may hold it. env
+// is the same keys, to load again beside the wallet's when it doesn't.
+func grantTokenKeys(ctx context.Context, cfg *config.Config) (keys app.Options, env *sdkwallet.EnvKeys, err error) {
+	agent, err := cfg.Zs.GrantToken.Mnemonics(ctx)
+	if err != nil {
+		return keys, nil, err
+	}
+	env = &sdkwallet.EnvKeys{Entries: agent}
+	if cfg.Zs.FeePayerAddr != "" {
+		others, err := sdkwallet.ReadEnvKeys(ctx)
+		if err != nil {
+			return keys, nil, err
+		}
+		env.Entries = append(env.Entries, others.Entries...)
+	}
+	if cfg.OnSolana() {
+		keys.SolanaKeys, err = keystore.NewSolanaKeys(ctx, env)
+	} else {
+		keys.Keystore, err = keystore.New(ctx, env)
+	}
+	return keys, env, err
+}
+
+// needsWallet is whether a key cfg signs with may be the wallet's. With a grant
+// token only a fee payer's can be, and a wallet nothing would use stays locked.
+func needsWallet(ctx context.Context, cfg *config.Config) bool {
+	if cfg.Zs.GrantToken == nil || cfg.Zs.FeePayerAddr == "" {
+		return cfg.Zs.GrantToken == nil
+	}
+	keys, _, err := grantTokenKeys(ctx, cfg)
+	return err == nil && app.CheckFeePayer(cfg, keys) != nil
 }
 
 // payerKeyOptions loads the keys of the rail cfg pays on, as Run takes them.
@@ -264,9 +306,9 @@ func payerKeyOptions(ctx context.Context, cfg *config.Config) (app.Options, erro
 	var opts app.Options
 	var err error
 	if cfg.OnSolana() {
-		opts.SolanaKeys, err = buildSolanaKeystore(ctx)
+		opts.SolanaKeys, err = buildSolanaKeystore(ctx, cfg)
 	} else {
-		opts.Keystore, err = buildKeystore(ctx)
+		opts.Keystore, err = buildKeystore(ctx, cfg)
 	}
 	return opts, err
 }
@@ -275,10 +317,17 @@ func payerKeyOptions(ctx context.Context, cfg *config.Config) (app.Options, erro
 // providers. The keystore skips a 25-word phrase, so a 25-word wallet beside
 // an env phrase pays with the env's; with nothing else, the refusal says how
 // to replace the wallet without losing it.
-func buildSolanaKeystore(ctx context.Context) (*keystore.SolanaKeys, error) {
+func buildSolanaKeystore(ctx context.Context, cfg *config.Config) (*keystore.SolanaKeys, error) {
 	opts, err := wallet.PayerOptions()
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Zs.GrantToken != nil {
+		keys, env, err := grantTokenKeys(ctx, cfg)
+		if err != nil || app.CheckFeePayer(cfg, keys) == nil {
+			return keys.SolanaKeys, err
+		}
+		opts.EnvKeys = env
 	}
 	sk, err := sdkwallet.LoadSolanaKeys(ctx, opts)
 	if errors.Is(err, sdkwallet.ErrWalletNoSolanaKey) {

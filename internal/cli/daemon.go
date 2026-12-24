@@ -23,6 +23,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/TxnLab/zs-proxy/internal/build"
+	"github.com/TxnLab/zs-proxy/internal/config"
 	"github.com/TxnLab/zs-proxy/internal/daemon"
 	"github.com/TxnLab/zs-proxy/internal/paths"
 	"github.com/TxnLab/zs-proxy/internal/wallet"
@@ -59,8 +60,10 @@ func (f *proxyFlags) daemonize(cmd *cobra.Command) error {
 	// to the TTY-less child via the inherited environment. Must run before
 	// bootstrap so a first-run wallet is created under the same passphrase
 	// (no second prompt). No-op for the OS-keychain backend (unattended-read).
-	if err := ensureKeystorePassphrase(cmd); err != nil {
-		return err
+	if needsWallet(cmd.Context(), cfg) {
+		if err := ensureKeystorePassphrase(cmd); err != nil {
+			return err
+		}
 	}
 
 	// Interactive first-run setup, identical to serve. Bootstrap must happen
@@ -136,6 +139,7 @@ func (f *proxyFlags) daemonize(cmd *cobra.Command) error {
 		Listen:        listen,
 		Network:       cfg.NetworkName(),
 		NetworkFlag:   f.network,
+		GrantID:       cfg.Zs.GrantID,
 		ConfigPath:    f.configPath,
 		LogPath:       logPath,
 		ExePath:       exe,
@@ -395,6 +399,34 @@ func restartNetwork(rec daemon.Record) string {
 	return ""
 }
 
+// checkRestart readies f to replace rec's daemon, or refuses.
+//
+// It inherits the running daemon's network unless the user overrode it, so a
+// bare `restart` can't silently drift off the network the daemon was started on
+// (e.g. flag-selected mainnet → default testnet). A grant token names its own.
+//
+// And it won't take a daemon off a grant: from a shell without the token, a bare
+// restart would come back paying from the wallet, and report success.
+func (f *proxyFlags) checkRestart(rec daemon.Record) error {
+	if f.network == "" && !config.GrantTokenSet() {
+		f.network = restartNetwork(rec)
+	}
+	cfg, err := f.resolveConfig()
+	if err != nil {
+		return err
+	}
+	if rec.GrantID != "" && !onGrant(cfg) {
+		return errLeavesGrant(rec.GrantID)
+	}
+	return nil
+}
+
+func errLeavesGrant(id string) error {
+	return fmt.Errorf("the running proxy pays from spending grant %s, and this would replace it with one that pays from this machine's wallet.\n"+
+		"  → to stay on the grant, set %s here and try again\n"+
+		"  → to leave it, run `zs-proxy proxy stop` first", id, config.EnvGrantToken)
+}
+
 func newProxyRestartCmd() *cobra.Command {
 	var f proxyFlags
 	cmd := &cobra.Command{
@@ -407,14 +439,12 @@ func newProxyRestartCmd() *cobra.Command {
 			if target.kind == targetService {
 				return serviceRestart(cmd)
 			}
-			// Inherit the running daemon's network unless the user overrode it,
-			// so a bare `restart` can't silently drift off the network the
-			// daemon was started on (e.g. flag-selected mainnet → default
-			// testnet). Read the record before stopDaemon clears it.
-			if target.kind == targetDaemon && f.network == "" {
-				f.network = restartNetwork(target.daemon)
-			}
 			if target.kind == targetDaemon {
+				// Before the stop, so a refusal leaves the daemon serving, and
+				// before stopDaemon clears the record.
+				if err := f.checkRestart(target.daemon); err != nil {
+					return fmt.Errorf("%w\n  → nothing was changed: the proxy is still running (pid %d)", err, target.daemon.PID)
+				}
 				if err := stopDaemon(cmd, target.daemon, false); err != nil {
 					return err
 				}

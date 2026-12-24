@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/TxnLab/zs-proxy/internal/cli/service"
+	"github.com/TxnLab/zs-proxy/internal/config"
 	"github.com/TxnLab/zs-proxy/internal/wallet"
 )
 
@@ -31,6 +32,9 @@ import (
 // fight it for the port. A file-backend wallet can't be unlocked unattended, so
 // (mirroring the install-time guard) we don't auto-start it into a crash loop.
 func startInstalledService(cmd *cobra.Command) error {
+	if err := refuseGrantTokenForService(); err != nil {
+		return err
+	}
 	out := cmd.OutOrStdout()
 	warnIgnoredServiceFlags(cmd)
 	if st, err := service.Status(); err == nil && st.Running {
@@ -54,6 +58,20 @@ func startInstalledService(cmd *cobra.Command) error {
 	return nil
 }
 
+// refuseGrantTokenForService stops a command that would leave the user on an OS
+// service while this shell holds a grant token. The service has none of this
+// environment, so it would pay from the wallet and the command would report
+// success, right after a `doctor` here had said the grant pays.
+func refuseGrantTokenForService() error {
+	if !config.GrantTokenSet() {
+		return nil
+	}
+	return fmt.Errorf("%[1]s is set in this shell, but an OS service doesn't get it and would pay from this machine's wallet instead of the grant.\n"+
+		"  → to pay from the grant, run `zs-proxy proxy start --foreground` here, with the service stopped\n"+
+		"  → to run the service on the grant, add %[1]s to its unit yourself (`zs-proxy proxy install-service --print` shows the unit)\n"+
+		"  → to use the service as it is, unset %[1]s and try again", config.EnvGrantToken)
+}
+
 // serviceStop is the `proxy stop` branch for an installed service. A Status
 // error (couldn't determine liveness) does NOT short-circuit to "not running" —
 // we attempt the stop anyway rather than leave a possibly-running service up.
@@ -75,6 +93,9 @@ func serviceStop(cmd *cobra.Command) error {
 // unloaded job) it bootstraps it fresh; otherwise (running, or status unknown)
 // it restarts in place.
 func serviceRestart(cmd *cobra.Command) error {
+	if err := refuseGrantTokenForService(); err != nil {
+		return err
+	}
 	out := cmd.OutOrStdout()
 	warnIgnoredServiceFlags(cmd)
 	if st, err := service.Status(); err == nil && !st.Running {

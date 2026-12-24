@@ -66,7 +66,7 @@ func newWithdrawCmd() *cobra.Command {
 			if !info.Funded() {
 				return fmt.Errorf("wallet %s is not funded — run `zs-proxy fund` first", rt.payer)
 			}
-			ks, err := buildKeystore(ctx)
+			ks, err := buildKeystore(ctx, rt.cfg)
 			if err != nil {
 				return err
 			}
@@ -146,7 +146,7 @@ func newCloseDepositCmd() *cobra.Command {
 			if ps, derr := readPoolStatus(ctx, rt.cfg, rt.payer); derr == nil && ps.dep.OpenTickets > 0 {
 				return fmt.Errorf("cannot close the MBR pool: the contract counts %d ticket(s) still open for this wallet — `zs-proxy tickets` shows their state", ps.dep.OpenTickets)
 			}
-			ks, err := buildKeystore(ctx)
+			ks, err := buildKeystore(ctx, rt.cfg)
 			if err != nil {
 				return err
 			}

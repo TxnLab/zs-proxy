@@ -25,12 +25,11 @@ import (
 	"github.com/TxnLab/zerosignal/go/escrow"
 	"github.com/TxnLab/zerosignal/go/grant"
 	"github.com/TxnLab/zerosignal/go/solana/rpc"
-	sdkwallet "github.com/TxnLab/zerosignal/go/wallet"
 	"github.com/TxnLab/zerosignal/go/zs"
 
 	"github.com/TxnLab/zs-proxy/internal/account"
+	"github.com/TxnLab/zs-proxy/internal/app"
 	"github.com/TxnLab/zs-proxy/internal/config"
-	"github.com/TxnLab/zs-proxy/internal/wallet"
 )
 
 // `zs-proxy grant`, the owner's side of a spending grant: this wallet makes and
@@ -48,7 +47,8 @@ func newGrantCmd() *cobra.Command {
 			"grant, which returns what wasn't spent to this wallet.\n\n" +
 			"  zs-proxy grant create --usdc 20 --expires 30d\n" +
 			"  zs-proxy grant key add 42 --generate --daily-limit 2\n\n" +
-			"The agent then runs zs-proxy with PROXY_ZS_GRANT_ID and its own key.",
+			"The second prints a grant token, one string that is all the agent needs: it\n" +
+			"runs zs-proxy with the token in ZS_GRANT_TOKEN.",
 	}
 	key := &cobra.Command{
 		Use:   "key",
@@ -102,7 +102,7 @@ func (f *proxyFlags) openGrants(ctx context.Context, sign bool) (*grantOwnerEnv,
 	}
 	var signer transaction.TransactionSigner
 	if sign {
-		ks, err := buildKeystore(ctx)
+		ks, err := buildKeystore(ctx, rt.cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +137,7 @@ func (f *proxyFlags) openGrants(ctx context.Context, sign bool) (*grantOwnerEnv,
 func openSolanaGrants(ctx context.Context, e *solanaEnv, sign bool) (*grantOwnerEnv, error) {
 	conf := zs.SolanaGrantOwnerConfig{RPC: e.rpc, Deployment: e.d, Owner: e.payer}
 	if sign {
-		sk, err := buildSolanaKeystore(ctx)
+		sk, err := buildSolanaKeystore(ctx, e.cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -1006,16 +1006,21 @@ func newGrantKeyAddCmd() *cobra.Command {
 		}
 		var agent string
 		if generate {
-			var phrase string
-			if agent, phrase, err = generateAgent(e.cfg); err != nil {
-				return err
+			tok, err := zs.NewGrantToken(app.NetworkFor(e.cfg), id)
+			if err != nil {
+				return fmt.Errorf("make a grant token: %w", err)
 			}
+			agent = tok.Address()
 			// Before the listing is sent: it can land and this process never
-			// learn it, and nothing else holds the phrase.
+			// learn it, and nothing else holds the key.
 			fmt.Fprintf(out, "a new agent key, %s\n", agent)
-			fmt.Fprintf(out, "Give the agent these. The phrase is the whole key, it is shown once and it is kept nowhere:\n\n")
-			fmt.Fprintf(out, "  PROXY_ZS_GRANT_ID=%s\n  AGENT_MNEMONIC=%q\n\n", id, phrase)
-			fmt.Fprintf(out, "It runs zs-proxy on %s.\n\n", networkText(e.cfg))
+			fmt.Fprintf(out, "Give the agent this grant token. It is shown once and kept nowhere, and whoever has it can spend from the grant:\n\n")
+			fmt.Fprintf(out, "%s\n\n", tok.Encode())
+			fmt.Fprintf(out, "The agent runs zs-proxy with it in %s and needs nothing else.\n", config.EnvGrantToken)
+			if tok.NeedsEndpoint() {
+				fmt.Fprintf(out, "Its config also has to name this config's endpoint, since the network has no name.\n")
+			}
+			fmt.Fprintln(out)
 		} else {
 			agent = args[1]
 		}
@@ -1033,31 +1038,8 @@ func newGrantKeyAddCmd() *cobra.Command {
 		return nil
 	})
 	l.bind(cmd, " (default: the grant's expiry as it is now)", noLimit, strconv.Itoa(zs.DefaultDepositSlots))
-	cmd.Flags().BoolVar(&generate, "generate", false, "make a new key for the agent and print its phrase once")
+	cmd.Flags().BoolVar(&generate, "generate", false, "make a new key for the agent and print its grant token once")
 	return cmd
-}
-
-// networkText is where an agent on cfg's grant runs. A config that names only an
-// endpoint has no network name to pass on.
-func networkText(cfg *config.Config) string {
-	if cfg.Algod.Network == "" && cfg.Solana.Cluster == "" {
-		return "the same network, with this config's endpoint and contract"
-	}
-	return "the same network, " + cfg.NetworkName()
-}
-
-// generateAgent is a fresh key on cfg's rail. The phrase goes to the agent and
-// is no wallet of this machine's, so nothing stores it.
-func generateAgent(cfg *config.Config) (addr, phrase string, err error) {
-	if phrase, err = sdkwallet.NewPhrase(); err != nil {
-		return "", "", fmt.Errorf("generate a key: %w", err)
-	}
-	if cfg.OnSolana() {
-		addr, err = wallet.DeriveSolanaAddress(phrase)
-	} else {
-		addr, _, err = wallet.DeriveAddress(phrase)
-	}
-	return addr, phrase, err
 }
 
 func newGrantKeyUpdateCmd() *cobra.Command {

@@ -93,6 +93,14 @@ func runInstallService(cmd *cobra.Command, f *proxyFlags, printOnly bool, servic
 		return nil
 	}
 
+	// The elevated relaunch may not have this shell's environment; its parent
+	// has checked.
+	if !uacRelaunch {
+		if err := refuseGrantTokenForService(); err != nil {
+			return err
+		}
+	}
+
 	// The service's first start has no TTY, so it refuses without a wallet (see
 	// bootstrapWallet) — and the unit restarts on failure, so that refusal would
 	// repeat every few seconds into a log nobody is reading. Refuse here instead,
@@ -100,7 +108,7 @@ func runInstallService(cmd *cobra.Command, f *proxyFlags, printOnly bool, servic
 	// mnemonic in this shell never reaches the service.
 	if serviceWalletCheckApplies(runtime.GOOS, serviceAccount, uacRelaunch, service.DefaultServiceAccount) {
 		if !wallet.DefaultExists() {
-			return errNoServiceWallet(hasEnvMnemonic())
+			return errNoServiceWallet(hasEnvKey())
 		}
 	} else if !uacRelaunch {
 		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ can't check from here that %s has a wallet; the service won't start without one\n", serviceAccount)
@@ -117,6 +125,9 @@ func runInstallService(cmd *cobra.Command, f *proxyFlags, printOnly bool, servic
 	fileBackend := wallet.UsesFileBackend()
 	if !fileBackend {
 		if rec, running, _ := daemon.Running(); running {
+			if cfg, err := f.resolveConfig(); rec.GrantID != "" && (err != nil || !onGrant(cfg)) {
+				return errLeavesGrant(rec.GrantID)
+			}
 			fmt.Fprintf(out, "→ stopping the self-managed daemon (pid %d) so the service can take over…\n", rec.PID)
 			if err := stopDaemon(cmd, rec, false); err != nil {
 				return fmt.Errorf("stop the running daemon before installing the service: %w", err)

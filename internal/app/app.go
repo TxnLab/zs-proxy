@@ -492,13 +492,19 @@ func (k payerKeys) choose(want string) (string, error) {
 }
 
 // loadPayerKeys is opts' keys for cfg's rail, else that rail's from the
-// environment.
+// environment, a grant token's among them.
 func loadPayerKeys(ctx context.Context, cfg *config.Config, opts Options) (payerKeys, error) {
+	ctx, cancel := context.WithTimeout(ctx, keystore.LoadTimeout)
+	defer cancel()
+	env := keystore.ProvidersFromEnv()
+	if tok := cfg.Zs.GrantToken; tok != nil {
+		env = append([]keystore.SecretProvider{tok}, env...)
+	}
 	if cfg.OnSolana() {
 		sk := opts.SolanaKeys
 		if sk == nil {
 			var err error
-			if sk, err = keystore.LoadSolanaFromEnv(ctx); err != nil {
+			if sk, err = keystore.NewSolanaKeys(ctx, env...); err != nil {
 				return payerKeys{}, fmt.Errorf("keystore load failed: %w", err)
 			}
 		}
@@ -507,7 +513,7 @@ func loadPayerKeys(ctx context.Context, cfg *config.Config, opts Options) (payer
 	ks := opts.Keystore
 	if ks == nil {
 		var err error
-		if ks, err = keystore.LoadFromEnv(ctx); err != nil {
+		if ks, err = keystore.New(ctx, env...); err != nil {
 			return payerKeys{}, fmt.Errorf("keystore load failed: %w", err)
 		}
 	}

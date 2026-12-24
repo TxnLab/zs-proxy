@@ -65,7 +65,7 @@ func newWalletOptInCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ks, err := buildKeystore(ctx)
+			ks, err := buildKeystore(ctx, rt.cfg)
 			if err != nil {
 				return err
 			}
@@ -124,7 +124,7 @@ func newWalletAddressCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "address",
 		Short:        "Print the bare wallet address on the configured network's rail (scriptable)",
-		Long:         "Prints the bare wallet address on the configured network's rail.\n\nWith zs.grant_id set it is the agent key's, which the grant's owner lists on the grant.",
+		Long:         "Prints the bare wallet address on the configured network's rail.\n\nWith ZS_GRANT_TOKEN or zs.grant_id set it is the agent key's, which the grant's owner lists on the grant.",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := f.resolveConfig()

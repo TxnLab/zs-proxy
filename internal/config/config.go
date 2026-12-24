@@ -5,6 +5,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -22,6 +23,10 @@ import (
 	"github.com/TxnLab/zerosignal/go/ticket"
 	"github.com/TxnLab/zerosignal/go/zs"
 )
+
+// EnvGrantToken is the environment variable an agent's grant token is in. It
+// has no PROXY_ prefix because the TypeScript SDK's doctor reads it too.
+const EnvGrantToken = "ZS_GRANT_TOKEN"
 
 // EnvConcurrentSlots is the environment variable that overrides
 // zs.concurrent_slots. Exported because `zs-proxy slots` must warn when it is
@@ -236,10 +241,16 @@ type ZsConfig struct {
 	// that one. With two or more it is required.
 	ProxyPayerAddr string `yaml:"proxy_payer_addr"`
 
+	// GrantToken is the grant token in EnvGrantToken: the network, the grant
+	// and the agent's key in one string (SPEC.md § 3a "The grant token"). It
+	// has no YAML key because it is a secret. UseGrantToken sets GrantID,
+	// ProxyPayerAddr and the network from it.
+	GrantToken *zs.GrantToken `yaml:"-"`
 	// GrantID is the spending grant that pays for every request (SPEC.md § 3a
 	// "Spending grants"): its number on Algorand, its address on Solana. The
 	// loaded key is then an agent key the grant's owner listed on it, and
-	// needs no USDC, no coin for fees and no ticket pool of its own.
+	// needs no USDC, no coin for fees and no ticket pool of its own. An agent
+	// that was given a grant token leaves it unset.
 	GrantID string `yaml:"grant_id"`
 	// FeePayerAddr is another loaded key, which pays the network fee when the
 	// agent key disputes a receipt or ends a ticket itself. Without one an
@@ -600,6 +611,12 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := cfg.ReadGrantToken(); err != nil {
+		return nil, err
+	}
+	if err := cfg.UseGrantToken(); err != nil {
+		return nil, err
+	}
 	if err := Finalize(cfg); err != nil {
 		return nil, err
 	}
@@ -631,6 +648,81 @@ func LoadBase(path string) (*Config, error) {
 
 	applyEnv(cfg)
 	return cfg, nil
+}
+
+// GrantTokenSet is whether this process was given a grant token. A blank value
+// is none, as an emptied PROXY_ZS_GRANT_ID is no grant.
+func GrantTokenSet() bool { return strings.TrimSpace(os.Getenv(EnvGrantToken)) != "" }
+
+// ReadGrantToken sets Zs.GrantToken from the environment. It is apart from
+// LoadBase because a command that never pays shouldn't fail on a bad one.
+func (c *Config) ReadGrantToken() error {
+	// Before any check that would quote the value it refuses: these are the
+	// settings a token is likely to be put in by mistake.
+	for _, s := range []struct{ name, value string }{
+		{"zs.grant_id", c.Zs.GrantID}, {"zs.proxy_payer_addr", c.Zs.ProxyPayerAddr}, {"zs.fee_payer_addr", c.Zs.FeePayerAddr},
+	} {
+		if strings.HasPrefix(strings.TrimSpace(s.value), "zsg") {
+			return fmt.Errorf("%s holds a whole grant token, which is a secret: take it out of there and set it in the environment as %s", s.name, EnvGrantToken)
+		}
+	}
+	if !GrantTokenSet() {
+		return nil
+	}
+	tok, err := zs.ParseGrantToken(os.Getenv(EnvGrantToken))
+	if err != nil {
+		return fmt.Errorf("%s: %w", EnvGrantToken, err)
+	}
+	c.Zs.GrantToken = tok
+	return nil
+}
+
+// UseGrantToken points c at what its grant token names: the network, the
+// escrow, the grant, and the agent key as the payer. Call it before a default
+// network is filled in. A setting of c's own that names another of any of them
+// is refused: the token's key is on no grant there, and ignoring either one
+// would pay from something the user didn't expect.
+func (c *Config) UseGrantToken() error {
+	tok := c.Zs.GrantToken
+	if tok == nil {
+		return nil
+	}
+	n := zs.Network{Algod: c.Algod, EscrowAppID: c.Zs.EscrowAppID}
+	if c.OnSolana() || c.Solana.Program != "" {
+		n = zs.Network{Rail: ticket.RailSolana, Solana: zs.SolanaNetwork{Cluster: c.Solana.Cluster, RPCEndpoint: c.Solana.RPCEndpoint}}
+		if c.Solana.Program != "" {
+			p, err := solana.ParsePublicKey(c.Solana.Program)
+			if err != nil {
+				return fmt.Errorf("solana.program: %w", err)
+			}
+			n.Solana.Program = p
+		}
+	}
+	n, err := tok.On(n)
+	if err != nil && tok.NeedsEndpoint() && c.Algod.Endpoint == "" && c.Solana.RPCEndpoint == "" {
+		return fmt.Errorf("the network %s is for has no name here: set algod.endpoint (solana.rpc_endpoint on Solana) to the endpoint the grant's owner uses", EnvGrantToken)
+	}
+	if err != nil {
+		if e, ok := errors.AsType[*zs.Error](err); ok {
+			err = errors.New(e.Message) // without the SDK's kind and code
+		}
+		return fmt.Errorf("%s doesn't match the network this proxy is set to: %w", EnvGrantToken, err)
+	}
+	for _, s := range []struct{ name, set, want string }{
+		{"zs.grant_id", c.Zs.GrantID, tok.GrantID()},
+		{"zs.proxy_payer_addr", c.Zs.ProxyPayerAddr, tok.Address()},
+	} {
+		if s.set != "" && s.set != s.want {
+			return fmt.Errorf("%s is %s, and %s names %s; remove the one you don't want", s.name, s.set, EnvGrantToken, s.want)
+		}
+	}
+	c.Zs.GrantID, c.Zs.ProxyPayerAddr = tok.GrantID(), tok.Address()
+	if n.Rail == ticket.RailSolana {
+		c.Solana.Cluster, c.Solana.Program = n.Solana.Cluster, n.Solana.Program.String()
+		return nil
+	}
+	c.Algod, c.Zs.EscrowAppID = n.Algod, n.EscrowAppID
+	return nil
 }
 
 // Finalize resolves the algod endpoint from algod.network and validates all
@@ -952,7 +1044,7 @@ func validateFeePayer(cfg *Config, parse func(string) error) error {
 		return nil
 	}
 	if cfg.Zs.GrantID == "" {
-		return fmt.Errorf("zs.fee_payer_addr pays fees for an agent key on a spending grant; set zs.grant_id, or remove it")
+		return fmt.Errorf("zs.fee_payer_addr pays fees for an agent key on a spending grant; set %s or zs.grant_id, or remove it", EnvGrantToken)
 	}
 	if err := parse(cfg.Zs.FeePayerAddr); err != nil {
 		return fmt.Errorf("zs.fee_payer_addr: %w", err)

@@ -33,11 +33,14 @@ import (
 	"github.com/algorand/go-algorand-sdk/v2/types"
 	"github.com/spf13/cobra"
 
+	protoalgod "github.com/TxnLab/zerosignal/go/algod"
 	"github.com/TxnLab/zerosignal/go/escrow"
 	"github.com/TxnLab/zerosignal/go/solana"
 	"github.com/TxnLab/zerosignal/go/solana/zsescrow"
 	"github.com/TxnLab/zerosignal/go/zs"
 
+	"github.com/TxnLab/zs-proxy/internal/app"
+	"github.com/TxnLab/zs-proxy/internal/config"
 	"github.com/TxnLab/zs-proxy/internal/wallet"
 )
 
@@ -367,6 +370,155 @@ func TestGrantCommands_Algorand(t *testing.T) {
 	a.program = nil
 	if _, err = runCLI(t, config, "status"); err == nil || !strings.Contains(err.Error(), "has no spending grants") {
 		t.Errorf("status on an app with no grants: %v", err)
+	}
+}
+
+// setGrantToken gives this process a new token for the grant a fake chain
+// serves, as an agent's environment holds it, and returns the agent's address.
+func setGrantToken(t *testing.T, n zs.Network, id string) string {
+	t.Helper()
+	tok, err := zs.NewGrantToken(n, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZS_GRANT_TOKEN", tok.Encode())
+	return tok.Address()
+}
+
+// An agent with the token runs every command it has, on a machine whose wallet
+// can't be unlocked: nothing it does is the wallet's.
+func TestGrantToken_RunsTheAgent(t *testing.T) {
+	isolateWalletState(t)
+	generateWallet(t)
+	t.Setenv("ZEROSIGNAL_KEYSTORE_PASSPHRASE", "")
+	a, config := newFakeEscrowApp(t)
+	agent := setGrantToken(t, zs.Network{Algod: protoalgod.Config{Endpoint: "http://127.0.0.1:1"}, EscrowAppID: testEscrowApp}, "42")
+	agentAddr, err := types.DecodeAddress(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.putGrant(agentAddr, 1)
+	a.putTicket(1, agentAddr, 42, escrow.StatusOpen, escrow.PendingNone)
+
+	out, err := runCLI(t, config, "status")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	wantOutput(t, out, []string{agent + " (agent key)", "ready:    yes"}, nil)
+	if out, err = runCLI(t, config, "wallet", "address"); err != nil || strings.TrimSpace(out) != agent {
+		t.Errorf("wallet address = %q, %v; want the agent's", out, err)
+	}
+	if _, err = runCLI(t, config, "tickets", "recover", "--all"); err == nil || !strings.Contains(err.Error(), "zs.fee_payer_addr") {
+		t.Errorf("recover: %v; want its key loaded and the fee refused", err)
+	}
+
+	var diagnosed string
+	stubDiagnose(t, func(_ context.Context, _ zs.Config, addr string) (zs.DoctorReport, error) {
+		diagnosed = addr
+		return zs.DoctorReport{}, nil
+	})
+	if out, err = runCLI(t, config, "doctor"); err != nil || diagnosed != agent {
+		t.Errorf("doctor on %q: %v", diagnosed, err)
+	}
+	wantOutput(t, out, []string{"✔ agent key loads"}, []string{"wallet", "✘ agent"})
+
+	// The background start asks for no passphrase, which its stdin here couldn't
+	// give, and leaves the child the token.
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetErr(io.Discard)
+	stop := errors.New("stopped before the child")
+	real := spawnDaemon
+	t.Cleanup(func() { spawnDaemon = real })
+	var argv []string
+	spawnDaemon = func(_ string, args []string, _ string) (int, error) {
+		argv = args
+		return 0, stop
+	}
+	t.Setenv(envShutdownToken, "")
+	if err := (&proxyFlags{configPath: path}).daemonize(cmd); !errors.Is(err, stop) {
+		t.Errorf("start: %v; want to get as far as the child", err)
+	}
+	// The child inherits this environment, and its command line is public.
+	if os.Getenv("ZS_GRANT_TOKEN") == "" || strings.Contains(strings.Join(argv, " "), "zsg1") {
+		t.Errorf("the child has no token, or shows it: %v", argv)
+	}
+
+	// Its owner's commands are for the wallet, and say how to reach it.
+	if _, err = runCLI(t, config, "fund"); err == nil || !strings.Contains(err.Error(), "ZS_GRANT_TOKEN is set") || !strings.Contains(err.Error(), "set ZS_GRANT_TOKEN to an empty value") {
+		t.Errorf("fund: %v", err)
+	}
+}
+
+// A fee payer beside the token is another loaded key, from the environment or
+// the wallet, and the token's still pays from the grant.
+func TestGrantToken_WithAFeePayer(t *testing.T) {
+	isolateWalletState(t)
+	generateWallet(t)
+	meta, err := wallet.DefaultMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	solanaGrant := zsescrow.ProgramID.String()
+	for _, tc := range []struct {
+		name  string
+		n     zs.Network
+		grant string
+		fees  string
+	}{
+		{"the wallet's", zs.Testnet(), "42", meta.Address},
+		{"the environment's", zs.Testnet(), "42", setEnvKey(t, "FEES_MNEMONIC")},
+		{"the wallet's on Solana", zs.SolanaDevnet(), solanaGrant, meta.SolanaAddress},
+	} {
+		agent := setGrantToken(t, tc.n, tc.grant)
+		t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", tc.fees)
+		cfg, err := (&proxyFlags{configPath: filepath.Join(t.TempDir(), "none.yaml")}).resolveConfig()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		keys, err := payerKeyOptions(t.Context(), cfg)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got, err := choosePayer(cfg, keys); err != nil || got != agent {
+			t.Errorf("%s: pays as %q, %v; want the token's %q", tc.name, got, err, agent)
+		}
+		if err := app.CheckFeePayer(cfg, keys); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+// The token's network is used when nothing else names one, and never
+// overridden by one that does.
+func TestResolveConfig_GrantToken(t *testing.T) {
+	isolateWalletState(t)
+	resolve := func(network string) (*config.Config, error) {
+		return (&proxyFlags{configPath: filepath.Join(t.TempDir(), "none.yaml"), network: network}).resolveConfig()
+	}
+	setGrantToken(t, zs.Testnet(), "42")
+	for _, flag := range []string{"", "testnet"} {
+		if cfg, err := resolve(flag); err != nil || cfg.Algod.Network != "testnet" || cfg.Zs.EscrowAppID != 765860477 || cfg.Zs.GrantID != "42" {
+			t.Errorf("--network %q: %v", flag, err)
+		}
+	}
+	for _, flag := range []string{"mainnet", "solana-devnet"} {
+		if _, err := resolve(flag); err == nil || !strings.Contains(err.Error(), "ZS_GRANT_TOKEN doesn't match") {
+			t.Errorf("--network %s with a testnet token: %v", flag, err)
+		}
+	}
+	// A localnet has no escrow of its own to stamp, so the token's is used.
+	setGrantToken(t, zs.Network{Algod: protoalgod.Config{Network: "localnet"}, EscrowAppID: 1006}, "7")
+	if cfg, err := resolve("localnet"); err != nil || cfg.Zs.EscrowAppID != 1006 {
+		t.Errorf("--network localnet: %v", err)
+	}
+	setGrantToken(t, zs.SolanaDevnet(), zsescrow.ProgramID.String())
+	if cfg, err := resolve(""); err != nil || cfg.NetworkName() != "solana-devnet" || cfg.Zs.EscrowAppID != 0 {
+		t.Errorf("a Solana token: %v", err)
 	}
 }
 

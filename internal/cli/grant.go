@@ -22,9 +22,10 @@ import (
 	"github.com/TxnLab/zs-proxy/internal/config"
 )
 
-// Paying from a spending grant (zs.grant_id). The payer is then an agent key,
-// which usually comes from the environment of a machine with no wallet, and it
-// holds nothing: the grant's owner funds the grant and lists the key on it.
+// Paying from a spending grant: ZS_GRANT_TOKEN, or zs.grant_id beside a key of
+// the agent's own. The payer is then an agent key, which usually comes from the
+// environment of a machine with no wallet, and it holds nothing: the grant's
+// owner funds the grant and lists the key on it.
 
 func onGrant(cfg *config.Config) bool { return cfg.Zs.GrantID != "" }
 
@@ -36,7 +37,7 @@ func payerAddr(ctx context.Context, cfg *config.Config) (string, error) {
 		if cfg.Zs.ProxyPayerAddr != "" {
 			return cfg.Zs.ProxyPayerAddr, nil
 		}
-		if hasEnvMnemonic() {
+		if hasEnvKey() {
 			keys, err := payerKeyOptions(ctx, cfg)
 			if err != nil {
 				return "", err
@@ -70,13 +71,16 @@ func (f *proxyFlags) refuseOnGrant() error {
 	if !onGrant(cfg) {
 		return nil
 	}
-	empty := "PROXY_ZS_GRANT_ID"
+	set, empty := "zs.grant_id", "PROXY_ZS_GRANT_ID"
+	if cfg.Zs.GrantToken != nil {
+		set, empty = config.EnvGrantToken, config.EnvGrantToken
+	}
 	if cfg.Zs.FeePayerAddr != "" {
 		// Validation refuses a fee payer with no grant to serve.
 		empty += " and PROXY_ZS_FEE_PAYER_ADDR"
 	}
-	return fmt.Errorf("zs.grant_id is set, so spending grant %s pays and its owner funds it; this command is for a wallet's own funds. "+
-		"To run it for the wallet on this machine, set %s to an empty value", cfg.Zs.GrantID, empty)
+	return fmt.Errorf("%s is set, so spending grant %s pays and its owner funds it; this command is for a wallet's own funds. "+
+		"To run it for the wallet on this machine, set %s to an empty value", set, cfg.Zs.GrantID, empty)
 }
 
 // checkGrantKeys is the doctor's look at the keys an agent on a grant signs

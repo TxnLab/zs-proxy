@@ -62,7 +62,7 @@ func hintFor(c zs.DoctorCheck, cfg zs.Config) string {
 		return ""
 	}
 	if c.ID == "grant" && strings.HasSuffix(c.Message, grant.ReasonGrantNotFound.Text()) {
-		return "check zs.grant_id, which may name another grant or another network's; the grant's owner has the right one"
+		return "check zs.grant_id or ZS_GRANT_TOKEN, which may name another grant or another network's; the grant's owner has the right one"
 	}
 	hints := doctorHints
 	switch {
@@ -109,7 +109,7 @@ func newDoctorCmd() *cobra.Command {
 			// An agent key on a grant usually comes from the environment, and
 			// needs no wallet.
 			exists := wallet.DefaultExists()
-			if exists || !onGrant(cfg) || !hasEnvMnemonic() {
+			if needsWallet(cmd.Context(), cfg) && (exists || !onGrant(cfg) || !hasEnvKey()) {
 				check(out, exists, "wallet present", "run `zs-proxy wallet login`, `zs-proxy wallet import`, or `zs-proxy wallet new`")
 				if !exists {
 					return nil

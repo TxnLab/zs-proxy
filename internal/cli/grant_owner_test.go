@@ -27,13 +27,12 @@ import (
 	"github.com/algorand/go-algorand-sdk/v2/crypto"
 	"github.com/algorand/go-algorand-sdk/v2/types"
 
-	protoalgod "github.com/TxnLab/zerosignal/go/algod"
 	"github.com/TxnLab/zerosignal/go/escrow"
 	"github.com/TxnLab/zerosignal/go/grant"
 	"github.com/TxnLab/zerosignal/go/solana"
 	"github.com/TxnLab/zerosignal/go/solana/zsescrow"
+	"github.com/TxnLab/zerosignal/go/zs"
 
-	"github.com/TxnLab/zs-proxy/internal/config"
 	"github.com/TxnLab/zs-proxy/internal/wallet"
 )
 
@@ -216,7 +215,7 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	other := crypto.GenerateAccount().Address.String()
 	out, sent = run("key", "add", "42", other, "--ticket-limit", "0.1", "--daily-limit", "2")
 	wantCalls(t, sent, "pay 61300", "addGrantKey 42 "+other+" "+until42+" 100000 2000000 "+noMax+" 10")
-	wantOutput(t, out, []string{"✔ listed agent key " + other, "0.100000 USDC per ticket, 2.000000 USDC a day, any amount in total, 10 ticket(s) open at once"}, []string{"AGENT_MNEMONIC"})
+	wantOutput(t, out, []string{"✔ listed agent key " + other, "0.100000 USDC per ticket, 2.000000 USDC a day, any amount in total, 10 ticket(s) open at once"}, []string{"zsg1:"})
 	_, sent = run("key", "add", "42", other, "--expires", "2099-01-31", "--max-open", "none")
 	wantCalls(t, sent, "pay 61300", fmt.Sprintf("addGrantKey 42 %s %d %s %s %s %s", other, until, noMax, noMax, noMax, noMax))
 	refused("already lists", "key", "add", "42", agent)
@@ -225,15 +224,8 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	refused(`"none" is no limit`, "key", "add", "42", other, "--total-limit", "0")
 
 	out, sent = run("key", "add", "42", "--generate")
-	phrase := regexp.MustCompile(`AGENT_MNEMONIC="([a-z ]+)"`).FindStringSubmatch(out)
-	if phrase == nil || !strings.Contains(out, "PROXY_ZS_GRANT_ID=42") {
-		t.Fatalf("no key for the agent:\n%s", out)
-	}
-	wantOutput(t, out, []string{"on the same network, with this config's endpoint and contract."}, nil)
-	made, _, err := wallet.DeriveAddress(phrase[1])
-	if err != nil {
-		t.Fatal(err)
-	}
+	made := printedToken(t, out).Address()
+	wantOutput(t, out, []string{"in ZS_GRANT_TOKEN and needs nothing else"}, []string{"MNEMONIC", "GRANT_ID"})
 	wantCalls(t, sent, "pay 61300", "addGrantKey 42 "+made+" "+until42+" "+noMax+" "+noMax+" "+noMax+" 10")
 	if m, _ := wallet.DefaultMetadata(); m.Address != meta.Address {
 		t.Error("the agent's key replaced the wallet")
@@ -680,25 +672,46 @@ func TestGrantUpdate_CountsTheKeysThatStopSooner(t *testing.T) {
 	}
 }
 
-func TestNetworkText(t *testing.T) {
-	custom := "the same network, with this config's endpoint and contract"
-	for name, tc := range map[string]struct {
-		cfg  config.Config
-		want string
-	}{
-		"an Algorand network":  {config.Config{Algod: protoalgod.Config{Network: "testnet"}}, "the same network, testnet"},
-		"a Solana cluster":     {config.Config{Solana: config.SolanaConfig{Cluster: "devnet"}}, "the same network, solana-devnet"},
-		"an Algorand endpoint": {config.Config{Algod: protoalgod.Config{Endpoint: "http://127.0.0.1:4001"}}, custom},
-		"a Solana endpoint":    {config.Config{Solana: config.SolanaConfig{RPCEndpoint: "http://127.0.0.1:8899"}}, custom},
+// printedToken is the grant token out shows, alone on its line so it can be
+// copied whole.
+func printedToken(t *testing.T, out string) *zs.GrantToken {
+	t.Helper()
+	found := regexp.MustCompile(`(?m)^zsg1:\S+$`).FindAllString(out, -1)
+	if len(found) != 1 {
+		t.Fatalf("%d grant tokens printed, want 1:\n%s", len(found), out)
+	}
+	tok, err := zs.ParseGrantToken(found[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// The owner's network is the agent's: the token names it, and only one with no
+// name leaves the agent something to configure.
+func TestGrantKeyAdd_TokenNamesTheNetwork(t *testing.T) {
+	g := newOwnedGrant(t)
+	endpoint, _, _ := strings.Cut(g.config, "zs:")
+	for _, tc := range []struct{ name, config, network string }{
+		{"by endpoint alone", g.config, "custom"},
+		{"by name", endpoint + "  network: localnet\nzs:\n  escrow_app_id: " + fmt.Sprint(testEscrowApp) + "\n", "localnet"},
 	} {
-		if got := networkText(&tc.cfg); got != tc.want {
-			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		g.config = tc.config
+		out, _, err := g.run(t, "key add 42 --generate")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got, want := printedToken(t, out).String(), fmt.Sprintf("zsg1:%s:%d:42:…", tc.network, testEscrowApp); got != want {
+			t.Errorf("%s: %s, want %s", tc.name, got, want)
+		}
+		if says := strings.Contains(out, "has to name this config's endpoint"); says != (tc.network == "custom") {
+			t.Errorf("%s: says to configure an endpoint: %t", tc.name, says)
 		}
 	}
 }
 
 // A generated key is shown before its listing is sent, since the listing can
-// land without this process hearing of it, and nothing else holds the phrase.
+// land without this process hearing of it, and nothing else holds the key.
 func TestGrantKeyAdd_ShowsTheKeyFirst(t *testing.T) {
 	a := newOwnedGrant(t)
 	path := filepath.Join(t.TempDir(), "config.yaml")
@@ -716,7 +729,7 @@ func TestGrantKeyAdd_ShowsTheKeyFirst(t *testing.T) {
 	if err := root.ExecuteContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	wantOutput(t, atSend, []string{"PROXY_ZS_GRANT_ID=42", "AGENT_MNEMONIC=", "a new agent key, "}, []string{"✔"})
+	wantOutput(t, atSend, []string{"a new agent key, " + printedToken(t, atSend).Address()}, []string{"✔"})
 	a.takeSent()
 
 	// The agent's own address isn't a key this command made.
@@ -824,12 +837,8 @@ func TestGrantOwnerCommands_Solana(t *testing.T) {
 
 	out, sent = run("key", "add", id.String(), "--generate", "--total-limit", "5")
 	wantCalls(t, sent, "add_grant_key")
-	phrase := regexp.MustCompile(`AGENT_MNEMONIC="([a-z ]+)"`).FindStringSubmatch(out)
-	if phrase == nil {
-		t.Fatalf("no key for the agent:\n%s", out)
-	}
-	if made, err := wallet.DeriveSolanaAddress(phrase[1]); err != nil || !strings.Contains(out, "listed agent key "+made) {
-		t.Errorf("the phrase is %s's, %v:\n%s", made, err, out)
+	if tok := printedToken(t, out); tok.GrantID() != id.String() || !strings.Contains(out, "listed agent key "+tok.Address()) {
+		t.Errorf("the token is %s's, on grant %s:\n%s", tok.Address(), tok.GrantID(), out)
 	}
 	_, sent = run("key", "update", id.String(), agent.String(), "--expires", "12h")
 	wantCalls(t, sent, "update_grant_key")

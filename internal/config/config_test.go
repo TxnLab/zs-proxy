@@ -77,6 +77,7 @@ func clearProxyEnv(t *testing.T) {
 		"PROXY_ZS_TEE_REQUIRE_ENCLAVE_FOR_MODELS",
 		"PROXY_ZS_CONCURRENT_SLOTS",
 		"PROXY_CONFIG",
+		EnvGrantToken,
 	} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)

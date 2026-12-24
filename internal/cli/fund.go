@@ -100,7 +100,7 @@ func newFundCmd() *cobra.Command {
 			// needed before the first open (USDC locks max_price; the pool
 			// backs the per-ticket box MBR so open() carries no ALGO leg).
 			if info.Funded() {
-				ks, err := buildKeystore(ctx)
+				ks, err := buildKeystore(ctx, rt.cfg)
 				if err != nil {
 					return err
 				}

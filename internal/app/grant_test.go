@@ -107,6 +107,30 @@ func TestDoctorConfig_FeePayerIsDiagnosable(t *testing.T) {
 	}
 }
 
+// A host that hands Run no keys gets a grant token's from the config, beside
+// the environment's.
+func TestLoadPayerKeys_GrantToken(t *testing.T) {
+	for _, n := range []zs.Network{zs.Testnet(), zs.SolanaDevnet()} {
+		id := "42"
+		cfg := &config.Config{}
+		if n.Solana.Cluster != "" {
+			id, cfg.Solana.Cluster = zsescrow.ProgramID.String(), n.Solana.Cluster
+		}
+		tok, err := zs.NewGrantToken(n, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Zs.GrantToken = tok
+		keys, err := loadPayerKeys(t.Context(), cfg, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.OnSolana() && !keys.solana.HasAccount(tok.Address()) || !cfg.OnSolana() && !keys.algorand.HasAccount(tok.Address()) {
+			t.Errorf("on %s: the token's key isn't loaded", tok)
+		}
+	}
+}
+
 // A fee payer no loaded key signs for is refused before the client is built.
 func TestRun_RefusesAFeePayerItCantSignFor(t *testing.T) {
 	built := false

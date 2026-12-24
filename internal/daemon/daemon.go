@@ -60,9 +60,12 @@ type Record struct {
 	// Network names the resolved network, which on Solana need not be a
 	// --network value at all, so restart passes this one on.
 	NetworkFlag string `json:"network_flag,omitempty"`
-	ConfigPath  string `json:"config_path,omitempty"`
-	LogPath     string `json:"log_path"`
-	ExePath     string `json:"exe_path,omitempty"`
+	// GrantID is the spending grant the daemon pays from, "" for a wallet's own
+	// funds. It may have come from an environment a later shell doesn't have.
+	GrantID    string `json:"grant_id,omitempty"`
+	ConfigPath string `json:"config_path,omitempty"`
+	LogPath    string `json:"log_path"`
+	ExePath    string `json:"exe_path,omitempty"`
 	// ShutdownToken authorizes the loopback POST /shutdown control channel — the
 	// graceful-stop path on Windows (no SIGTERM). The daemonizing parent
 	// generates it, forwards it to the child via the environment, and records it

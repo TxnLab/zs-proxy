@@ -278,12 +278,15 @@ func portFree(listen string) bool {
 	return true
 }
 
-// hasEnvMnemonic reports whether a signing mnemonic is configured via env
-// (a *_MNEMONIC var or ZS_MNEMONIC_URLS). A user who brings their own signer is
+// hasEnvKey reports whether a signing key is configured via env (a *_MNEMONIC
+// var, ZS_MNEMONIC_URLS or a grant token). A user who brings their own signer is
 // neither prompted to set up a wallet nor refused for lacking one. An empty
 // value doesn't count, because the keystore skips it: counting it would skip
 // the guided refusal only to fail later on zero loaded signers.
-func hasEnvMnemonic() bool {
+func hasEnvKey() bool {
+	if config.GrantTokenSet() {
+		return true
+	}
 	for _, e := range os.Environ() {
 		name, val, _ := strings.Cut(e, "=")
 		if strings.HasSuffix(name, "_MNEMONIC") && strings.TrimSpace(val) != "" {

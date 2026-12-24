@@ -154,7 +154,7 @@ func (e *solanaEnv) pool(ctx context.Context) (zs.SolanaRentPoolStatus, error) {
 // wallet is the SDK's Solana wallet for the payer, for the commands that
 // sign; building it unlocks the store.
 func (e *solanaEnv) wallet(ctx context.Context) (*zs.SolanaWallet, error) {
-	sk, err := buildSolanaKeystore(ctx)
+	sk, err := buildSolanaKeystore(ctx, e.cfg)
 	if err != nil {
 		return nil, err
 	}

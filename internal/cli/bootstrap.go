@@ -34,7 +34,7 @@ var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 // empty, so every request 402s while the funded account sits unused, and
 // nothing on screen says why.
 func bootstrapWallet(cmd *cobra.Command, cfg *config.Config) error {
-	if wallet.DefaultExists() || hasEnvMnemonic() {
+	if wallet.DefaultExists() || hasEnvKey() {
 		return nil
 	}
 	if !stdinIsTerminal() {
@@ -87,7 +87,8 @@ const walletSetupCommands = "" +
 func errNoWallet() error {
 	return errors.New("no wallet configured, and no terminal to set one up on. Set one up first, then retry:\n" +
 		walletSetupCommands + "\n" +
-		"  or set a *_MNEMONIC or ZS_MNEMONIC_URLS environment variable")
+		"  or set a *_MNEMONIC or ZS_MNEMONIC_URLS environment variable,\n" +
+		"  or ZS_GRANT_TOKEN to pay from a spending grant")
 }
 
 // errNoServiceWallet is the refusal from install-service and from the Windows
