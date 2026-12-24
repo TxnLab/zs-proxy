@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1158,6 +1159,23 @@ func TestHermes_PluginInstallRunsAfterEnv(t *testing.T) {
 	}
 	if !res.Wrote || !strings.Contains(res.Hint, "installed and enabled") {
 		t.Errorf("Result = %+v, want Wrote and a hint reporting the install", res)
+	}
+}
+
+// Third-party code gets the environment without anything that signs or spends.
+func TestScrubbedEnv(t *testing.T) {
+	secrets := []string{"ZEROSIGNAL_KEYSTORE_PASSPHRASE", "ZS_MNEMONIC_URLS", "ZS_GRANT_TOKEN", "AGENT_MNEMONIC"}
+	for _, name := range append(secrets, "HERMES_HOME") {
+		t.Setenv(name, "set")
+	}
+	env := scrubbedEnv()
+	for _, name := range secrets {
+		if slices.Contains(env, name+"=set") {
+			t.Errorf("%s reaches the installer", name)
+		}
+	}
+	if !slices.Contains(env, "HERMES_HOME=set") {
+		t.Error("HERMES_HOME doesn't reach the installer")
 	}
 }
 

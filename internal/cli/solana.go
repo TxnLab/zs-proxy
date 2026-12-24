@@ -23,7 +23,6 @@ import (
 
 	"github.com/TxnLab/zs-proxy/internal/app"
 	"github.com/TxnLab/zs-proxy/internal/config"
-	"github.com/TxnLab/zs-proxy/internal/wallet"
 )
 
 // solanaEnv is runtimeEnv on the Solana rail: what the wallet commands share
@@ -31,7 +30,6 @@ import (
 // reads them, so the CLI never draws on a mint the program doesn't.
 type solanaEnv struct {
 	cfg      *config.Config
-	meta     wallet.Metadata
 	payer    solana.PublicKey
 	endpoint string
 	rpc      rpc.Client
@@ -47,20 +45,18 @@ const solanaTxFee = 5_000
 // wallet's address alone, so a wallet whose store doesn't open here can still
 // be inspected, once the address is recorded.
 func openSolanaRuntime(ctx context.Context, cfg *config.Config) (*solanaEnv, error) {
-	if !wallet.DefaultExists() {
-		return nil, errors.New("no wallet yet — run `zs-proxy wallet login`, `zs-proxy wallet import`, or `zs-proxy wallet new`")
-	}
-	meta, err := wallet.DefaultMetadata()
+	addr, err := payerAddr(cfg)
 	if err != nil {
 		return nil, err
 	}
-	addr, err := wallet.SolanaAddress(meta)
-	if err != nil {
-		return nil, err
-	}
+	return newSolanaRuntime(ctx, cfg, addr)
+}
+
+// newSolanaRuntime is openSolanaRuntime for the payer at addr.
+func newSolanaRuntime(ctx context.Context, cfg *config.Config, addr string) (*solanaEnv, error) {
 	payer, err := solana.ParsePublicKey(addr)
 	if err != nil {
-		return nil, fmt.Errorf("wallet's Solana address: %w", err)
+		return nil, fmt.Errorf("the payer's Solana address: %w", err)
 	}
 	dep, _, err := zs.ResolveNetwork(app.NetworkFor(cfg))
 	if err != nil {
@@ -76,7 +72,6 @@ func openSolanaRuntime(ctx context.Context, cfg *config.Config) (*solanaEnv, err
 	}
 	return &solanaEnv{
 		cfg:      cfg,
-		meta:     meta,
 		payer:    payer,
 		endpoint: dep.Solana.RPCEndpoint,
 		rpc:      rc,
@@ -159,18 +154,30 @@ func (e *solanaEnv) pool(ctx context.Context) (zs.SolanaRentPoolStatus, error) {
 // wallet is the SDK's Solana wallet for the payer, for the commands that
 // sign; building it unlocks the store.
 func (e *solanaEnv) wallet(ctx context.Context) (*zs.SolanaWallet, error) {
-	sk, err := buildSolanaKeystore(ctx)
+	sk, err := buildSolanaKeystore(ctx, e.cfg)
 	if err != nil {
 		return nil, err
 	}
 	if !sk.HasAccount(e.payer.String()) {
-		return nil, fmt.Errorf("no key for the wallet's Solana address %s is loaded", e.payer)
+		return nil, fmt.Errorf("no key for the payer's Solana address %s is loaded", e.payer)
+	}
+	if err := app.CheckFeePayer(e.cfg, app.Options{SolanaKeys: sk}); err != nil {
+		return nil, err
+	}
+	// The zero key, for a payer with its own funds, when no grant is set.
+	var grantAddr solana.PublicKey
+	if onGrant(e.cfg) {
+		if grantAddr, err = solana.ParsePublicKey(e.cfg.Zs.GrantID()); err != nil {
+			return nil, fmt.Errorf("the grant token's grant: %w", err)
+		}
 	}
 	return zs.NewSolanaWallet(ctx, zs.SolanaWalletConfig{
 		RPC:          e.rpc,
 		Deployment:   e.d,
 		Signer:       sk.Signer(e.payer.String()),
 		DepositSlots: e.cfg.Zs.ConcurrentSlots,
+		Grant:        grantAddr,
+		FeePayer:     app.SolanaFeePayer(e.cfg, sk),
 	})
 }
 
@@ -285,26 +292,29 @@ func tokenUnits(v uint64, decimals uint8, symbol string) string {
 
 var plainDecimal = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 
-// solToLamports parses a decimal SOL amount exactly; a float would round
-// 0.1 SOL to a lamport off.
-func solToLamports(s string) (uint64, error) {
+func solToLamports(s string) (uint64, error) { return exactUnits(s, "SOL", 9, "a lamport") }
+
+// exactUnits parses a decimal amount of symbol into its smallest unit exactly;
+// a float would round 0.1 SOL to a lamport off.
+func exactUnits(s, symbol string, decimals uint8, smallest string) (uint64, error) {
 	s = strings.TrimSpace(s)
 	// SetString also reads fractions, exponents and base prefixes, so 0x10
 	// would withdraw 16 SOL; only a plain decimal is an amount.
 	if !plainDecimal.MatchString(s) {
-		return 0, fmt.Errorf("invalid SOL amount %q", s)
+		return 0, fmt.Errorf("invalid %s amount %q", symbol, s)
 	}
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {
-		return 0, fmt.Errorf("invalid SOL amount %q", s)
+		return 0, fmt.Errorf("invalid %s amount %q", symbol, s)
 	}
-	r.Mul(r, new(big.Rat).SetInt64(1_000_000_000))
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
+	r.Mul(r, new(big.Rat).SetInt(scale))
 	if !r.IsInt() {
-		return 0, fmt.Errorf("SOL amount %q is finer than a lamport", s)
+		return 0, fmt.Errorf("%s amount %q is finer than %s", symbol, s, smallest)
 	}
 	n := r.Num()
 	if !n.IsUint64() {
-		return 0, fmt.Errorf("SOL amount %q is too large", s)
+		return 0, fmt.Errorf("%s amount %q is too large", symbol, s)
 	}
 	return n.Uint64(), nil
 }

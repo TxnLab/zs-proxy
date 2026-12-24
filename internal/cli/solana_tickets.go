@@ -17,6 +17,7 @@ import (
 
 	"github.com/TxnLab/zerosignal/go/escrow"
 	"github.com/TxnLab/zerosignal/go/settle"
+	"github.com/TxnLab/zerosignal/go/solana"
 	"github.com/TxnLab/zerosignal/go/solana/zsescrow"
 	"github.com/TxnLab/zerosignal/go/zs"
 )
@@ -32,6 +33,8 @@ type solanaTicketView struct {
 	// decimals is the Config's mint's: a ticket's amounts are in its base
 	// units, as status's balance is.
 	decimals uint8
+	// grant is the spending grant that paid, zero when the wallet did.
+	grant solana.PublicKey
 }
 
 func (v solanaTicketView) deadline() time.Time { return time.Unix(v.pt.Ticket.Deadline(), 0) }
@@ -46,7 +49,7 @@ type solanaTickets struct {
 	unreadable []zs.SolanaUnreadableTicket
 	decimals   uint8
 	// counted is the rent pool's open-ticket counter, read by another route,
-	// when the read worked.
+	// when the read worked. A grant's tickets aren't in it.
 	counted *uint64
 }
 
@@ -64,6 +67,7 @@ func loadSolanaTickets(ctx context.Context, e *solanaEnv) (solanaTickets, error)
 			idB64:    base64.StdEncoding.EncodeToString(pt.Ticket.TicketID[:]),
 			verdict:  zsescrow.Classify(pt.Ticket, now),
 			decimals: e.conf.USDCDecimals,
+			grant:    pt.Ticket.Grant(e.d),
 		})
 	}
 	return out, nil
@@ -133,18 +137,23 @@ func printSolanaTicketList(out io.Writer, st solanaTickets) error {
 	printSolanaUnreadable(out, st.unreadable)
 	// Soft, as Algorand's cross-check is: the two reads aren't atomic, so a
 	// ticket opening or ending between them moves one and not the other.
-	if st.counted != nil && *st.counted != uint64(len(st.views)) {
-		fmt.Fprintf(out, "note: the program counts %d open ticket(s) for this wallet, %d listed above — expected if one opened or settled just now; a mismatch that persists is worth reporting.\n",
-			*st.counted, len(st.views))
+	own := solanaWalletTickets(st.views)
+	if st.counted != nil && *st.counted != uint64(len(own)) {
+		fmt.Fprintf(out, "note: the program counts %d open ticket(s) for this wallet, %d of its own listed above — expected if one opened or settled just now; a mismatch that persists is worth reporting.\n",
+			*st.counted, len(own))
 	}
 	tally := tallyOf(solanaVerdicts(st.views))
 	if tally.recoverable > 0 {
 		fmt.Fprintf(out, "%d recoverable now — `zs-proxy tickets recover --all --dry-run` to preview.\n", tally.recoverable)
 	}
-	if tally.frozen > 0 {
+	ownFrozen := tallyOf(solanaVerdicts(own)).frozen
+	if ownFrozen > 0 {
 		fmt.Fprintf(out, "%d frozen (disputed) — waiting for the protocol admin's resolution, which splits the escrow\n"+
 			"between the operator and this wallet. Until then their USDC and rent slots stay locked,\n"+
-			"so `zs-proxy close-deposit` cannot succeed.\n", tally.frozen)
+			"so `zs-proxy close-deposit` cannot succeed.\n", ownFrozen)
+	}
+	if n := tally.frozen - ownFrozen; n > 0 {
+		fmt.Fprint(out, grantFrozenNote(n))
 	}
 	if tally.unknown > 0 {
 		fmt.Fprintf(out, "%d in a state this build doesn't recognize — no call is known to be legal and waiting won't change that;\n"+
@@ -192,6 +201,9 @@ func printSolanaTicketDetail(out io.Writer, v solanaTicketView) {
 	p("ticket", "%s", v.idB64)
 	p("account", "%s", v.pt.Address)
 	p("payer", "%s (this wallet)", t.Payer)
+	if !v.grant.IsZero() {
+		p("paid by", "spending grant %s, which takes any refund", v.grant)
+	}
 	p("operator/node", "%d/%d", v.pt.OperatorID, v.pt.NodeID)
 	p("node signing", "%s", t.NodeSigning)
 	p("locked", "%s (max price)", v.usdc(t.MaxPrice))
@@ -354,6 +366,8 @@ func solanaRecoverLine(v solanaTicketView, verdict escrow.Verdict, sig string, e
 	switch {
 	case errors.Is(err, zs.ErrSolanaTicketGone):
 		return fmt.Sprintf("✔ %s  already ended", v.idB64), true
+	case errors.Is(err, zs.ErrAgentUnfunded):
+		return fmt.Sprintf("✘ %s  %s failed: %v: %s", v.idB64, v.verdict, err, agentFeeHint("SOL")), false
 	case err != nil:
 		return fmt.Sprintf("✘ %s  %s failed: %v", v.idB64, v.verdict, err), false
 	case sig == "":

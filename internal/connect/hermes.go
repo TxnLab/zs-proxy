@@ -58,7 +58,7 @@ func scrubbedEnv() []string {
 	kept := make([]string, 0, len(env))
 	for _, e := range env {
 		name, _, _ := strings.Cut(e, "=")
-		if name == "ZEROSIGNAL_KEYSTORE_PASSPHRASE" || name == "ZS_MNEMONIC_URLS" || strings.HasSuffix(name, "_MNEMONIC") {
+		if name == "ZEROSIGNAL_KEYSTORE_PASSPHRASE" || name == "ZS_MNEMONIC_URLS" || name == "ZS_GRANT_TOKEN" || strings.HasSuffix(name, "_MNEMONIC") {
 			continue
 		}
 		kept = append(kept, e)

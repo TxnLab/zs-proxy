@@ -21,12 +21,15 @@ func newStatusCmd() *cobra.Command {
 	var f proxyFlags
 	cmd := &cobra.Command{
 		Use:          "status",
-		Short:        "Show wallet, balance, and funding status",
+		Short:        "Show wallet, balance, and funding status, or the spending grant that pays",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := f.resolveConfig()
 			if err != nil {
 				return err
+			}
+			if onGrant(cfg) {
+				return runGrantStatus(cmd.Context(), cmd.OutOrStdout(), cfg)
 			}
 			if cfg.OnSolana() {
 				return runSolanaStatus(cmd.Context(), cmd.OutOrStdout(), cfg)
@@ -35,12 +38,12 @@ func newStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			info, err := account.Read(cmd.Context(), rt.algc, rt.meta.Address, rt.usdc)
+			info, err := account.Read(cmd.Context(), rt.algc, rt.payer, rt.usdc)
 			if err != nil {
 				return fmt.Errorf("read account: %w", err)
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "address:  %s\n", rt.meta.Address)
+			fmt.Fprintf(out, "address:  %s\n", rt.payer)
 			fmt.Fprintf(out, "network:  %s\n", rt.cfg.Algod.Network)
 			fmt.Fprintf(out, "ALGO:     %s\n", microAlgos(info.MicroAlgos))
 			if info.OptedInUSDC {
@@ -54,7 +57,7 @@ func newStatusCmd() *cobra.Command {
 			// backed — the remaining shortfall so the user knows to top up
 			// via `zs fund`.
 			if info.Funded() {
-				if ps, derr := readPoolStatus(cmd.Context(), rt.cfg, rt.meta.Address); derr == nil {
+				if ps, derr := readPoolStatus(cmd.Context(), rt.cfg, rt.payer); derr == nil {
 					fmt.Fprintln(out, poolLine(ps.dep, ps.ticketMbr))
 					if short := poolShortfall(slotsOrDefault(rt.cfg.Zs.ConcurrentSlots), ps.ticketMbr, ps.quotaMbrDue, ps.dep); short > 0 {
 						fmt.Fprintf(out, "%s%s short of %d slot(s); run `zs-proxy fund`\n",
@@ -66,7 +69,7 @@ func newStatusCmd() *cobra.Command {
 					// here rather than leaving to a bare count. Only walks the
 					// boxes when the counter says there's something to explain.
 					if ps.dep.OpenTickets > 0 {
-						printStuckTicketNote(cmd.Context(), out, rt)
+						printStuckTicketNote(cmd.Context(), out, rt.cfg, rt.payer)
 					}
 					// Free-ticket allowance, whenever the deployed app has the
 					// quota at all (quotaMbr == 0 means it doesn't — an older
@@ -75,7 +78,7 @@ func newStatusCmd() *cobra.Command {
 					// drops the line. Sender and payer are both this wallet,
 					// which info.Funded() has already established.
 					if ps.quotaMbr > 0 {
-						if al, aerr := ps.esc.ReadFreeAllowance(cmd.Context(), rt.meta.Address, rt.meta.Address); aerr == nil {
+						if al, aerr := ps.esc.ReadFreeAllowance(cmd.Context(), rt.payer, rt.payer); aerr == nil {
 							if line := freeQuotaLine(al, ps.quotaMbrDue > 0, time.Now()); line != "" {
 								fmt.Fprintln(out, line)
 							}

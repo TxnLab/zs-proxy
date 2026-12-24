@@ -36,12 +36,16 @@ const MinFundedMicroAlgos = 300_000
 type Info struct {
 	Exists      bool
 	MicroAlgos  uint64
+	MinBalance  uint64 // µALGO the account must keep
 	USDC        uint64 // microUSDC held (0 if not opted in)
 	OptedInUSDC bool
 }
 
 // Funded reports whether the account holds enough ALGO to operate.
 func (i Info) Funded() bool { return i.MicroAlgos >= MinFundedMicroAlgos }
+
+// Spendable is the µALGO the account can send, past what it must keep.
+func (i Info) Spendable() uint64 { return i.MicroAlgos - min(i.MicroAlgos, i.MinBalance) }
 
 // Dial builds a read/write SDK algod client for endpoint+token (the resolved
 // algod connection from config).
@@ -63,6 +67,7 @@ func Read(ctx context.Context, c *algod.Client, addr string, usdcAsset uint64) (
 	return Info{
 		Exists:      acct.Amount > 0 || len(acct.Assets) > 0,
 		MicroAlgos:  acct.Amount,
+		MinBalance:  acct.MinBalance,
 		USDC:        usdc,
 		OptedInUSDC: optedIn,
 	}, nil

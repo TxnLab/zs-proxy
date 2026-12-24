@@ -20,10 +20,13 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/TxnLab/zerosignal/go/algo"
 	"github.com/TxnLab/zerosignal/go/algod"
+	"github.com/TxnLab/zerosignal/go/escrow"
 	"github.com/TxnLab/zerosignal/go/httpx"
 	"github.com/TxnLab/zerosignal/go/keystore"
 	"github.com/TxnLab/zerosignal/go/selection"
+	"github.com/TxnLab/zerosignal/go/solana"
 	"github.com/TxnLab/zerosignal/go/wallet"
 	"github.com/TxnLab/zerosignal/go/zs"
 	server "github.com/TxnLab/zerosignal/go/zs/handler"
@@ -211,6 +214,9 @@ func Run(ctx context.Context, cfg *config.Config, opts Options) error {
 	if err := resolveProxyPayerAddr(&cfg.Zs, keys, log); err != nil {
 		return fmt.Errorf("proxy payer address resolution failed: %w", err)
 	}
+	if err := checkFeePayer(cfg.Zs.FeePayerAddr, keys); err != nil {
+		return err
+	}
 	warnEnvProxy(log, *cmp.Or(cfg.Zs.AllowPrivateOperators, new(dep.Local())), http.ProxyFromEnvironment)
 
 	build := opts.buildClient
@@ -390,8 +396,10 @@ func clientConfigFor(cfg *config.Config, keys payerKeys, catalogPath, catalogLeg
 	// The SDK refuses the other rail's signer, so only one is set.
 	if keys.solana != nil {
 		c.SolanaSigner = keys.solana.Signer(cfg.Zs.ProxyPayerAddr)
+		c.SolanaFeePayer = SolanaFeePayer(cfg, keys.solana)
 	} else {
 		c.Signer = keys.algorand.Signer(cfg.Zs.ProxyPayerAddr)
+		c.FeePayer = FeePayer(cfg, keys.algorand)
 	}
 	c.Discovery.CatalogPath = catalogPath
 	c.Discovery.CatalogLegacyPath = catalogLegacyPath
@@ -406,6 +414,26 @@ func clientConfigFor(cfg *config.Config, keys payerKeys, catalogPath, catalogLeg
 		}
 	}
 	return c
+}
+
+// FeePayer is zs.fee_payer_addr signing with keys, nil when it is unset.
+func FeePayer(cfg *config.Config, keys *keystore.KeyStore) *escrow.FeePayer {
+	addr := cfg.Zs.FeePayerAddr
+	if addr == "" {
+		return nil
+	}
+	return &escrow.FeePayer{Addr: addr, Signer: algo.SignWithAccountForATC(keys, addr)}
+}
+
+// SolanaFeePayer is FeePayer on the Solana rail.
+func SolanaFeePayer(cfg *config.Config, keys *keystore.SolanaKeys) *zs.SolanaFeePayer {
+	if cfg.Zs.FeePayerAddr == "" {
+		return nil
+	}
+	// Config validation has parsed it; the SDK refuses the zero key an
+	// embedder's unvalidated one gives.
+	key, _ := solana.ParsePublicKey(cfg.Zs.FeePayerAddr)
+	return &zs.SolanaFeePayer{Key: key, Signer: keys}
 }
 
 // NetworkFor is the SDK network the proxy runs on. Run names its state files
@@ -448,6 +476,13 @@ func (k payerKeys) addresses() []string {
 	return k.algorand.Addresses()
 }
 
+func (k payerKeys) has(addr string) bool {
+	if k.solana != nil {
+		return k.solana.HasAccount(addr)
+	}
+	return k.algorand.HasAccount(addr)
+}
+
 // choose is the SDK's payer choice for the keys' rail.
 func (k payerKeys) choose(want string) (string, error) {
 	if k.solana != nil {
@@ -457,13 +492,19 @@ func (k payerKeys) choose(want string) (string, error) {
 }
 
 // loadPayerKeys is opts' keys for cfg's rail, else that rail's from the
-// environment.
+// environment, a grant token's among them.
 func loadPayerKeys(ctx context.Context, cfg *config.Config, opts Options) (payerKeys, error) {
+	ctx, cancel := context.WithTimeout(ctx, keystore.LoadTimeout)
+	defer cancel()
+	env := keystore.ProvidersFromEnv()
+	if tok := cfg.Zs.GrantToken; tok != nil {
+		env = append([]keystore.SecretProvider{tok}, env...)
+	}
 	if cfg.OnSolana() {
 		sk := opts.SolanaKeys
 		if sk == nil {
 			var err error
-			if sk, err = keystore.LoadSolanaFromEnv(ctx); err != nil {
+			if sk, err = keystore.NewSolanaKeys(ctx, env...); err != nil {
 				return payerKeys{}, fmt.Errorf("keystore load failed: %w", err)
 			}
 		}
@@ -472,7 +513,7 @@ func loadPayerKeys(ctx context.Context, cfg *config.Config, opts Options) (payer
 	ks := opts.Keystore
 	if ks == nil {
 		var err error
-		if ks, err = keystore.LoadFromEnv(ctx); err != nil {
+		if ks, err = keystore.New(ctx, env...); err != nil {
 			return payerKeys{}, fmt.Errorf("keystore load failed: %w", err)
 		}
 	}
@@ -496,8 +537,9 @@ func DoctorConfig(cfg *config.Config, log *slog.Logger) zs.Config {
 	// A nil verifier is buildTEEVerifier's refusal; passed on bare, the SDK
 	// would read it as "use the default".
 	verifier := buildTEEVerifier(h.TEE, log)
-	return zs.Config{
+	c := zs.Config{
 		Network:              NetworkFor(cfg),
+		GrantID:              h.GrantID(),
 		Privacy:              privacyMode(h.Privacy),
 		AllowPrivacyOverride: h.AllowPrivacyOverride,
 		RequireTEEModels:     h.TEE.RequireForModels,
@@ -527,6 +569,14 @@ func DoctorConfig(cfg *config.Config, log *slog.Logger) zs.Config {
 		Logger:                log,
 		Remedies:              RemediesFor(cfg),
 	}
+	// The doctor signs nothing, but the SDK refuses a fee payer with no
+	// signer, so these are keystores that hold no key.
+	if cfg.OnSolana() {
+		c.SolanaFeePayer = SolanaFeePayer(cfg, &keystore.SolanaKeys{})
+	} else {
+		c.FeePayer = FeePayer(cfg, &keystore.KeyStore{})
+	}
+	return c
 }
 
 // warnEnvProxy names an environment proxy that carries node traffic. The proxy
@@ -731,4 +781,19 @@ func resolveProxyPayerAddr(cfg *config.ZsConfig, keys payerKeys, log *slog.Logge
 			slog.String("address", cfg.ProxyPayerAddr))
 	}
 	return nil
+}
+
+// CheckFeePayer is Run's check of zs.fee_payer_addr against keys, which hold
+// those of cfg's rail, for a command that signs without Run.
+func CheckFeePayer(cfg *config.Config, keys Options) error {
+	return checkFeePayer(cfg.Zs.FeePayerAddr, payerKeys{algorand: keys.Keystore, solana: keys.SolanaKeys})
+}
+
+// checkFeePayer refuses a fee payer no loaded key signs for. The SDK can't see
+// that, and the first dispute, which is what a fee payer is for, would fail.
+func checkFeePayer(addr string, keys payerKeys) error {
+	if addr == "" || keys.has(addr) {
+		return nil
+	}
+	return fmt.Errorf("zs.fee_payer_addr: %s is not among the loaded keys %v", addr, keys.addresses())
 }

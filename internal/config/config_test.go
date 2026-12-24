@@ -65,6 +65,7 @@ func clearProxyEnv(t *testing.T) {
 		"PROXY_ZS_AFFINITY_MAX",
 		"PROXY_ZS_ESCROW_APP_ID",
 		"PROXY_ZS_PROXY_PAYER_ADDR",
+		"PROXY_ZS_FEE_PAYER_ADDR",
 		"PROXY_ZS_PRIVACY",
 		"PROXY_ZS_ALLOW_PRIVATE_OPERATORS",
 		"PROXY_ZS_ALLOW_STAGING",
@@ -75,6 +76,7 @@ func clearProxyEnv(t *testing.T) {
 		"PROXY_ZS_TEE_REQUIRE_ENCLAVE_FOR_MODELS",
 		"PROXY_ZS_CONCURRENT_SLOTS",
 		"PROXY_CONFIG",
+		EnvGrantToken,
 	} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)

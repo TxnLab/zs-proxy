@@ -22,6 +22,7 @@ import (
 
 	"github.com/TxnLab/zerosignal/go/keystore"
 	sdkwallet "github.com/TxnLab/zerosignal/go/wallet"
+	"github.com/TxnLab/zerosignal/go/zs"
 	"github.com/TxnLab/zerosignal/go/zs/tee"
 
 	"github.com/TxnLab/zs-proxy/internal/app"
@@ -35,11 +36,41 @@ import (
 // This is the single entry point main() calls.
 func Execute() {
 	configureSDK()
-	if err := newRootCmd().Execute(); err != nil {
-		// cobra already printed the error (SilenceErrors is false); just
-		// translate it into a non-zero exit, matching the old os.Exit(1).
+	if err := execute(os.Args[1:], os.Stderr); err != nil {
+		// Already printed; just translate it into a non-zero exit, matching the
+		// old os.Exit(1).
 		os.Exit(1)
 	}
+}
+
+// execute runs one command line, and prints the error it returns.
+func execute(args []string, errOut io.Writer) error {
+	// Before cobra, which quotes an argument it doesn't expect.
+	if err := refuseTokenArgs(args); err != nil {
+		fmt.Fprintln(errOut, "Error:", err)
+		return err
+	}
+	root := newRootCmd()
+	root.SetArgs(args)
+	return root.Execute() // cobra prints it: SilenceErrors is false
+}
+
+// refuseTokenArgs refuses a grant token on the command line, whichever command
+// or flag it is for: none takes one, and most refusals quote what they were given.
+func refuseTokenArgs(args []string) error {
+	for _, a := range args {
+		if !zs.LooksLikeGrantToken(a) {
+			continue
+		}
+		// An owner may hold only the token, and want to stop its key.
+		use := ""
+		if tok, err := zs.ParseGrantToken(a); err == nil {
+			use = fmt.Sprintf("\n  → its agent key is %s, on spending grant %s: name them by those", tok.Address(), tok.GrantID())
+		}
+		return fmt.Errorf("that is a whole grant token, which is a secret, and shells keep a history of their commands.%s\n"+
+			"  → to pay from its grant, set it in the environment as %s", use, config.EnvGrantToken)
+	}
+	return nil
 }
 
 // configureSDK sets the SDK's process-wide state before any command runs.
@@ -48,7 +79,12 @@ func Execute() {
 // The TEE collateral cache persists under the state directory, not the
 // cache directory, so a cache sweep cannot discard what a restart during an
 // Intel PCS outage needs. Without a state directory it stays in memory.
+//
+// A command that isn't the proxy prints its own result, so the SDK's info lines,
+// such as each key it loads, would only break that up. serveWithContext wants
+// them.
 func configureSDK() {
+	slog.SetLogLoggerLevel(slog.LevelWarn)
 	dir, err := paths.StateDir()
 	if err != nil {
 		slog.Debug("no state directory, TEE collateral cache will not persist", slog.Any("err", err))
@@ -97,6 +133,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newWithdrawCmd())
 	root.AddCommand(newCloseDepositCmd())
 	root.AddCommand(newTicketsCmd())
+	root.AddCommand(newGrantCmd())
 	root.AddCommand(newStatusCmd())
 	root.AddCommand(newTeeCmd())
 	root.AddCommand(newDoctorCmd())
@@ -150,6 +187,9 @@ func (f *proxyFlags) run(cmd *cobra.Command) error {
 	}
 	target := resolveTarget()
 	announceTargetPrecedence(cmd, target)
+	if err := target.leavesGrant(); err != nil {
+		return err
+	}
 	// An interactive `proxy start` with a service installed and no live daemon:
 	// start the OS service rather than spawn a daemon that would fight it.
 	if routeStartToService(f.foreground, target.serviceInstalled, target.kind == targetDaemon) {
@@ -199,6 +239,7 @@ func (f *proxyFlags) serve(cmd *cobra.Command) error {
 // installing user, so that user's wallet is visible to it). logTo redirects the
 // process logger off stderr (the Windows SCM service passes a logfile; nil ⇒ stderr).
 func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, allowBootstrap bool, logTo io.Writer) error {
+	slog.SetLogLoggerLevel(slog.LevelInfo) // until app.Run sets the configured logger
 	cfg, err := f.resolveConfig()
 	if err != nil {
 		return err
@@ -210,7 +251,7 @@ func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, a
 		if err := bootstrapWallet(cmd, cfg); err != nil {
 			return err
 		}
-	} else if !wallet.DefaultExists() && !hasEnvMnemonic() {
+	} else if !wallet.DefaultExists() && !hasEnvKey() {
 		// Service mode (no TTY): never silently create an unfunded wallet.
 		return errNoServiceWallet(false)
 	}
@@ -224,6 +265,9 @@ func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, a
 	opts, err := payerKeyOptions(ctx, cfg)
 	if err != nil {
 		return err
+	}
+	if onGrant(cfg) {
+		warnIfGrantRefuses(ctx, cmd.ErrOrStderr(), cfg)
 	}
 
 	guard := buildSpendGuard(cfg, cmd.ErrOrStderr())
@@ -246,13 +290,73 @@ func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, a
 // (only when one is configured — checked via the metadata file, so no keychain
 // prompt when there's no wallet), then the env/cloud providers as fallback. An
 // env-only deployment (no zerosignal wallet) yields exactly LoadFromEnv's
-// result, preserving the legacy path.
-func buildKeystore(ctx context.Context) (*keystore.KeyStore, error) {
+// result, preserving the legacy path. With a grant token the wallet comes last,
+// and usually not at all (grantTokenKeys).
+func buildKeystore(ctx context.Context, cfg *config.Config) (*keystore.KeyStore, error) {
 	opts, err := wallet.PayerOptions()
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Zs.GrantToken != nil {
+		keys, env, err := grantTokenKeys(ctx, cfg)
+		if err != nil || !feePayerInWallet(cfg, keys) {
+			return keys.Keystore, err
+		}
+		opts.EnvKeys = env
+	}
 	return sdkwallet.LoadKeys(ctx, opts)
+}
+
+// grantTokenKeys are the keys cfg's grant token gives without opening a wallet:
+// the agent's, and beside a fee payer the environment's, which may hold it. env
+// is the same keys, to load again beside the wallet's when it doesn't.
+func grantTokenKeys(ctx context.Context, cfg *config.Config) (keys app.Options, env *sdkwallet.EnvKeys, err error) {
+	agent, err := cfg.Zs.GrantToken.Mnemonics(ctx)
+	if err != nil {
+		return keys, nil, err
+	}
+	env = &sdkwallet.EnvKeys{Entries: agent}
+	if cfg.Zs.FeePayerAddr != "" {
+		others, err := sdkwallet.ReadEnvKeys(ctx)
+		if err != nil {
+			return keys, nil, err
+		}
+		env.Entries = append(env.Entries, others.Entries...)
+	}
+	if cfg.OnSolana() {
+		keys.SolanaKeys, err = keystore.NewSolanaKeys(ctx, env)
+	} else {
+		keys.Keystore, err = keystore.New(ctx, env)
+	}
+	return keys, env, err
+}
+
+// needsWallet is whether a key cfg signs with may be the wallet's. With a grant
+// token only a fee payer's can be, and a wallet nothing would use stays locked.
+func needsWallet(ctx context.Context, cfg *config.Config) bool {
+	if cfg.Zs.GrantToken == nil || cfg.Zs.FeePayerAddr == "" {
+		return cfg.Zs.GrantToken == nil
+	}
+	keys, _, err := grantTokenKeys(ctx, cfg)
+	return err == nil && feePayerInWallet(cfg, keys)
+}
+
+// feePayerInWallet is whether cfg's fee payer isn't among keys and may be the
+// wallet's, by the addresses the wallet's descriptor names, so that one it can't
+// be is refused without a wallet being unlocked for it.
+func feePayerInWallet(cfg *config.Config, keys app.Options) bool {
+	if app.CheckFeePayer(cfg, keys) == nil || !wallet.DefaultExists() {
+		return false
+	}
+	m, err := wallet.DefaultMetadata()
+	if err != nil {
+		return true // opening it says what is wrong with it
+	}
+	if cfg.OnSolana() {
+		// A wallet from before the descriptor held one doesn't say.
+		return m.SolanaAddress == "" || m.SolanaAddress == cfg.Zs.FeePayerAddr
+	}
+	return m.Address == cfg.Zs.FeePayerAddr
 }
 
 // payerKeyOptions loads the keys of the rail cfg pays on, as Run takes them.
@@ -260,9 +364,9 @@ func payerKeyOptions(ctx context.Context, cfg *config.Config) (app.Options, erro
 	var opts app.Options
 	var err error
 	if cfg.OnSolana() {
-		opts.SolanaKeys, err = buildSolanaKeystore(ctx)
+		opts.SolanaKeys, err = buildSolanaKeystore(ctx, cfg)
 	} else {
-		opts.Keystore, err = buildKeystore(ctx)
+		opts.Keystore, err = buildKeystore(ctx, cfg)
 	}
 	return opts, err
 }
@@ -271,10 +375,17 @@ func payerKeyOptions(ctx context.Context, cfg *config.Config) (app.Options, erro
 // providers. The keystore skips a 25-word phrase, so a 25-word wallet beside
 // an env phrase pays with the env's; with nothing else, the refusal says how
 // to replace the wallet without losing it.
-func buildSolanaKeystore(ctx context.Context) (*keystore.SolanaKeys, error) {
+func buildSolanaKeystore(ctx context.Context, cfg *config.Config) (*keystore.SolanaKeys, error) {
 	opts, err := wallet.PayerOptions()
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Zs.GrantToken != nil {
+		keys, env, err := grantTokenKeys(ctx, cfg)
+		if err != nil || !feePayerInWallet(cfg, keys) {
+			return keys.SolanaKeys, err
+		}
+		opts.EnvKeys = env
 	}
 	sk, err := sdkwallet.LoadSolanaKeys(ctx, opts)
 	if errors.Is(err, sdkwallet.ErrWalletNoSolanaKey) {

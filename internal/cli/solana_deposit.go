@@ -95,8 +95,8 @@ func solanaWithdrawLamports(amount string) (uint64, error) {
 // listing couldn't read. A failed read refuses nothing; the SDK and the
 // program still do. noPool is a wallet with nothing to close.
 func solanaCloseRefusal(st solanaTickets, listErr error, ps zs.SolanaRentPoolStatus, poolErr error) (noPool bool, err error) {
-	if listErr == nil && len(st.views) > 0 {
-		return false, solanaCloseBlockedError(st.views)
+	if own := solanaWalletTickets(st.views); listErr == nil && len(own) > 0 {
+		return false, solanaCloseBlockedError(own)
 	}
 	if poolErr != nil {
 		return false, nil

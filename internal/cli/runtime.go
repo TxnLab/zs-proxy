@@ -28,14 +28,14 @@ import (
 // runtimeEnv bundles the resolved config + wallet + algod client + USDC asset
 // id that the wallet-facing commands (status/doctor/fund) share.
 type runtimeEnv struct {
-	cfg  *config.Config
-	meta wallet.Metadata
-	algc *algodsdk.Client
-	usdc uint64
+	cfg   *config.Config
+	payer string
+	algc  *algodsdk.Client
+	usdc  uint64
 }
 
-// openRuntime resolves config, requires a wallet, dials algod, and resolves
-// the USDC asset id the escrow contract uses (on-chain).
+// openRuntime resolves config, requires a payer (payerAddr), dials algod, and
+// resolves the USDC asset id the escrow contract uses (on-chain).
 func (f *proxyFlags) openRuntime(ctx context.Context) (*runtimeEnv, error) {
 	cfg, err := f.resolveConfig()
 	if err != nil {
@@ -46,12 +46,9 @@ func (f *proxyFlags) openRuntime(ctx context.Context) (*runtimeEnv, error) {
 	if cfg.OnSolana() {
 		return nil, fmt.Errorf("this command reads the Algorand rail, and %s is a Solana network", cfg.NetworkName())
 	}
-	if !wallet.DefaultExists() {
-		return nil, errors.New("no wallet yet — run `zs-proxy wallet login`, `zs-proxy wallet import`, or `zs-proxy wallet new`")
-	}
 	// The address alone, so a wallet whose backend does not open in this
 	// session (a desktop keyring over SSH) can still be inspected and funded.
-	meta, err := wallet.DefaultMetadata()
+	payer, err := payerAddr(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +60,7 @@ func (f *proxyFlags) openRuntime(ctx context.Context) (*runtimeEnv, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read USDC asset id from escrow contract: %w", err)
 	}
-	return &runtimeEnv{cfg: cfg, meta: meta, algc: c, usdc: usdc}, nil
+	return &runtimeEnv{cfg: cfg, payer: payer, algc: c, usdc: usdc}, nil
 }
 
 // escrowUSDCAssetID returns the USDC ASA the ZeroSignalEscrow contract is configured
@@ -107,13 +104,13 @@ func buildDepositWallet(ctx context.Context, rt *runtimeEnv, ks *keystore.KeySto
 	if err != nil {
 		return nil, err
 	}
-	if err := ec.RefreshConfig(ctx, rt.meta.Address); err != nil {
+	if err := ec.RefreshConfig(ctx, rt.payer); err != nil {
 		return nil, err
 	}
 	return zs.NewWallet(zs.WalletConfig{
 		Escrow:       ec,
 		Keystore:     ks,
-		PayerAddr:    rt.meta.Address,
+		PayerAddr:    rt.payer,
 		DepositSlots: rt.cfg.Zs.ConcurrentSlots,
 	})
 }
@@ -281,12 +278,15 @@ func portFree(listen string) bool {
 	return true
 }
 
-// hasEnvMnemonic reports whether a signing mnemonic is configured via env
-// (a *_MNEMONIC var or ZS_MNEMONIC_URLS). A user who brings their own signer is
+// hasEnvKey reports whether a signing key is configured via env (a *_MNEMONIC
+// var, ZS_MNEMONIC_URLS or a grant token). A user who brings their own signer is
 // neither prompted to set up a wallet nor refused for lacking one. An empty
 // value doesn't count, because the keystore skips it: counting it would skip
 // the guided refusal only to fail later on zero loaded signers.
-func hasEnvMnemonic() bool {
+func hasEnvKey() bool {
+	if config.GrantTokenSet() {
+		return true
+	}
 	for _, e := range os.Environ() {
 		name, val, _ := strings.Cut(e, "=")
 		if strings.HasSuffix(name, "_MNEMONIC") && strings.TrimSpace(val) != "" {

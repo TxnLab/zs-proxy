@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/TxnLab/zerosignal/go/grant"
 	"github.com/TxnLab/zerosignal/go/ticket"
 	"github.com/TxnLab/zerosignal/go/zs"
 
@@ -44,18 +45,33 @@ var solanaDoctorHints = map[string]map[zs.DoctorStatus]string{
 	"rent_pool":    {zs.DoctorFail: app.SolanaRemedies.Fund},
 }
 
+// grantDoctorHints is doctorHints for an agent key on a spending grant, on
+// either rail. Its owner funds the grant, so no hint here is fund's.
+var grantDoctorHints = map[string]map[zs.DoctorStatus]string{
+	"algo":  {zs.DoctorWarn: "set zs.fee_payer_addr to another loaded key that holds ALGO"},
+	"sol":   {zs.DoctorWarn: "set zs.fee_payer_addr to another loaded key that holds SOL"},
+	"grant": {zs.DoctorFail: "only the grant's owner can change that; `zs-proxy wallet address` prints the agent key to tell them"},
+}
+
 // hintFor is the check's hint, or none when the check failed on a read: the
 // account or pool couldn't be read, so funding it is not the fix. The SDK
 // opens each read-failure message with "can't read" (doctor_vectors.json).
 // A frozen token account is the mint's to thaw, which fund can't do.
-func hintFor(c zs.DoctorCheck, onSolana bool) string {
+func hintFor(c zs.DoctorCheck, cfg zs.Config) string {
 	if strings.HasPrefix(c.Message, "can't read") || strings.Contains(c.Message, "is frozen") {
 		return ""
 	}
-	if onSolana {
-		return solanaDoctorHints[c.ID][c.Status]
+	if c.ID == "grant" && strings.HasSuffix(c.Message, grant.ReasonGrantNotFound.Text()) {
+		return "the grant's owner may have closed it since making this token; they can give you one for another grant"
 	}
-	return doctorHints[c.ID][c.Status]
+	hints := doctorHints
+	switch {
+	case cfg.GrantID != "":
+		hints = grantDoctorHints
+	case cfg.Network.Rail == ticket.RailSolana:
+		hints = solanaDoctorHints
+	}
+	return hints[c.ID][c.Status]
 }
 
 var doctorMarks = map[zs.DoctorStatus]string{
@@ -90,27 +106,33 @@ func newDoctorCmd() *cobra.Command {
 					cfg.Algod.Network, cfg.Zs.EscrowAppID, cfg.Server.Listen)
 			}
 
+			// On a grant only a fee payer's key can be the wallet's, and with no
+			// wallet the look at the keys below says it is missing.
 			exists := wallet.DefaultExists()
-			check(out, exists, "wallet present", "run `zs-proxy wallet login`, `zs-proxy wallet import`, or `zs-proxy wallet new`")
-			if !exists {
-				return nil
+			if needsWallet(cmd.Context(), cfg) && (exists || !onGrant(cfg)) {
+				check(out, exists, "wallet present", "run `zs-proxy wallet login`, `zs-proxy wallet import`, or `zs-proxy wallet new`")
+				if !exists {
+					return nil
+				}
+				if _, err := wallet.DefaultMetadata(); err != nil {
+					check(out, false, "wallet metadata", errMsg(err))
+					return nil
+				}
+				// Separate from the metadata: the chain checks below need only the
+				// address, and still say something when the store does not open.
+				_, err = wallet.OpenDefault()
+				check(out, err == nil, "wallet store opens", errMsg(err))
 			}
-			meta, err := wallet.DefaultMetadata()
-			if err != nil {
-				check(out, false, "wallet metadata", errMsg(err))
-				return nil
-			}
-			// Separate from the metadata: the chain checks below need only the
-			// address, and still say something when the store does not open.
-			_, err = wallet.OpenDefault()
-			check(out, err == nil, "wallet store opens", errMsg(err))
 
 			// The TEE verifier's config warnings belong in the doctor's
 			// output; discovery's per-node logs don't, since the operators
 			// check already counts the nodes it couldn't reach.
 			sdkCfg := app.DoctorConfig(cfg, slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn})))
 			sdkCfg.Logger = slog.New(slog.DiscardHandler)
-			address, err := payerAddress(cfg, meta)
+			if onGrant(cfg) {
+				checkGrantKeys(cmd.Context(), out, cfg)
+			}
+			address, err := payerAddr(cfg)
 			if err != nil {
 				check(out, false, "payer address", errMsg(err))
 				return nil
@@ -139,7 +161,7 @@ func renderDiagnosis(ctx context.Context, out io.Writer, cfg zs.Config, address 
 	}
 	for _, c := range rep.Checks {
 		line := fmt.Sprintf("  %s %s: %s", doctorMarks[c.Status], c.ID, c.Message)
-		if hint := hintFor(c, cfg.Network.Rail == ticket.RailSolana); hint != "" {
+		if hint := hintFor(c, cfg); hint != "" {
 			line += " — " + hint
 		}
 		fmt.Fprintln(out, line)

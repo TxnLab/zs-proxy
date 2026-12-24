@@ -34,7 +34,7 @@ var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 // empty, so every request 402s while the funded account sits unused, and
 // nothing on screen says why.
 func bootstrapWallet(cmd *cobra.Command, cfg *config.Config) error {
-	if wallet.DefaultExists() || hasEnvMnemonic() {
+	if wallet.DefaultExists() || hasEnvKey() {
 		return nil
 	}
 	if !stdinIsTerminal() {
@@ -87,7 +87,8 @@ const walletSetupCommands = "" +
 func errNoWallet() error {
 	return errors.New("no wallet configured, and no terminal to set one up on. Set one up first, then retry:\n" +
 		walletSetupCommands + "\n" +
-		"  or set a *_MNEMONIC or ZS_MNEMONIC_URLS environment variable")
+		"  or set a *_MNEMONIC or ZS_MNEMONIC_URLS environment variable,\n" +
+		"  or ZS_GRANT_TOKEN to pay from a spending grant")
 }
 
 // errNoServiceWallet is the refusal from install-service and from the Windows
@@ -164,9 +165,10 @@ func chooseWalletSetup(cmd *cobra.Command, network string) walletSetupChoice {
 // "always up, tells you what it needs" posture. On Algorand it only returns an
 // error for a wallet.json it can't read; a chain it can't reach is left to
 // app.Run, as every failure on Solana is. Env-mnemonic deployments (no managed
-// wallet) are skipped.
+// wallet) are skipped, and so is an agent key on a grant, which needs no funds
+// (warnIfGrantRefuses).
 func warnIfUnfunded(cmd *cobra.Command, cfg *config.Config) error {
-	if !wallet.DefaultExists() {
+	if onGrant(cfg) || !wallet.DefaultExists() {
 		return nil // env-mnemonic / advanced user manages their own funding
 	}
 	if cfg.OnSolana() {

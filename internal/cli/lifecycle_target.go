@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/TxnLab/zs-proxy/internal/cli/service"
+	"github.com/TxnLab/zs-proxy/internal/config"
 	"github.com/TxnLab/zs-proxy/internal/daemon"
 	"github.com/TxnLab/zs-proxy/internal/paths"
 )
@@ -109,12 +110,32 @@ func (r lifecycleTargetResolver) resolve() lifecycleTarget {
 	if installedErr != nil {
 		target.serviceProbeErr = installedErr.Error()
 	}
-	if target.stale != "" {
+	if target.stale != "" && rec.GrantID == "" {
 		// A stale record must not keep affecting later commands. Removal is
 		// best-effort, matching the existing status/stop cleanup behaviour.
+		// One that says a grant was paying is kept until `proxy stop`, since
+		// leavesGrant has nothing else to go by.
 		_ = r.removeDaemon()
 	}
 	return target
+}
+
+// leavesGrant refuses to start a proxy that would pay from the wallet where the
+// last one paid from a grant and ended by itself, as a crash or a reboot ends
+// it: from a shell without the token, it would start and report success.
+func (t lifecycleTarget) leavesGrant() error {
+	if t.stale == "" || t.daemon.GrantID == "" || config.GrantTokenSet() {
+		return nil
+	}
+	return errLeavesGrant(t.daemon, false, "set "+config.EnvGrantToken+" here and try again")
+}
+
+// staleNote is what status says of a record whose daemon is gone.
+func (t lifecycleTarget) staleNote() string {
+	if t.daemon.GrantID != "" {
+		return fmt.Sprintf("%s; it paid from spending grant %s", t.stale, t.daemon.GrantID)
+	}
+	return "cleared stale pidfile: " + t.stale
 }
 
 // classifyTarget is the pure ownership truth table behind resolveTarget.

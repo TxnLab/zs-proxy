@@ -28,8 +28,23 @@ func (f *proxyFlags) resolveConfig() (*config.Config, error) {
 		return nil, fmt.Errorf("config load failed: %w", err)
 	}
 
-	if err := applyNetwork(cfg, f.network); err != nil {
+	// A grant token names its network, so it is read before a default one is
+	// filled in, and after --network, which it has to agree with.
+	if err := cfg.ReadGrantToken(); err != nil {
 		return nil, err
+	}
+	if f.network != "" {
+		if err := applyNetwork(cfg, f.network); err != nil {
+			return nil, err
+		}
+	}
+	if err := cfg.UseGrantToken(); err != nil {
+		return nil, err
+	}
+	if f.network == "" {
+		if err := applyNetwork(cfg, ""); err != nil {
+			return nil, err
+		}
 	}
 
 	if f.port != 0 {
@@ -91,7 +106,7 @@ func applyNetwork(cfg *config.Config, flagNetwork string) error {
 		switch {
 		case preset.EscrowAppID != 0:
 			cfg.Zs.EscrowAppID = preset.EscrowAppID
-		case cfg.Zs.EscrowAppID == 0:
+		case cfg.Zs.EscrowAppID == 0 && cfg.Zs.GrantToken == nil: // a token names the escrow
 			return fmt.Errorf("no embedded ZeroSignalEscrow app id for %q — set zs.escrow_app_id in config, or use --network testnet", flagNetwork)
 		}
 		return nil

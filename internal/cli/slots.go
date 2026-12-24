@@ -69,6 +69,9 @@ func newSlotsCmd() *cobra.Command {
 				}
 				want = n
 			}
+			if err := f.refuseOnGrant(); err != nil {
+				return err
+			}
 			e, err := f.solanaRuntime(ctx)
 			if err != nil {
 				return err
@@ -133,9 +136,9 @@ func runSlotsShow(ctx context.Context, cmd *cobra.Command, f *proxyFlags) error 
 	// same gate status uses. An unfunded wallet still gets the configured
 	// number, which is the half of the answer that doesn't need a chain.
 	var view slotsView
-	info, ierr := account.Read(ctx, rt.algc, rt.meta.Address, rt.usdc)
+	info, ierr := account.Read(ctx, rt.algc, rt.payer, rt.usdc)
 	if ierr == nil && info.Funded() {
-		if ps, derr := readPoolStatus(ctx, rt.cfg, rt.meta.Address); derr == nil {
+		if ps, derr := readPoolStatus(ctx, rt.cfg, rt.payer); derr == nil {
 			view = slotsViewFrom(configured, ps)
 		}
 	}
@@ -238,14 +241,14 @@ func runSlotsSet(ctx context.Context, cmd *cobra.Command, f *proxyFlags, want ui
 	out := cmd.OutOrStdout()
 	current := slotsOrDefault(rt.cfg.Zs.ConcurrentSlots)
 
-	info, err := account.Read(ctx, rt.algc, rt.meta.Address, rt.usdc)
+	info, err := account.Read(ctx, rt.algc, rt.payer, rt.usdc)
 	if err != nil {
 		return fmt.Errorf("read account: %w", err)
 	}
 	if !info.Funded() {
-		return fmt.Errorf("wallet %s is not funded — run `zs-proxy fund` first", rt.meta.Address)
+		return fmt.Errorf("wallet %s is not funded — run `zs-proxy fund` first", rt.payer)
 	}
-	ps, err := readPoolStatus(ctx, rt.cfg, rt.meta.Address)
+	ps, err := readPoolStatus(ctx, rt.cfg, rt.payer)
 	if err != nil {
 		return fmt.Errorf("read prepaid pool: %w", err)
 	}
@@ -450,7 +453,7 @@ func applySlots(ctx context.Context, out io.Writer, p slotsResize, ex slotsExec)
 // openDepositWallet builds the signing wallet for a pool move. Split out so the
 // keystore is touched only on the paths that actually submit a transaction.
 func openDepositWallet(ctx context.Context, rt *runtimeEnv) (*zs.Wallet, error) {
-	ks, err := buildKeystore(ctx)
+	ks, err := buildKeystore(ctx, rt.cfg)
 	if err != nil {
 		return nil, err
 	}

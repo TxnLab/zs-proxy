@@ -48,6 +48,9 @@ func newWalletOptInCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			if err := f.refuseOnGrant(); err != nil {
+				return err
+			}
 			cfg, err := f.resolveConfig()
 			if err != nil {
 				return err
@@ -62,12 +65,12 @@ func newWalletOptInCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ks, err := buildKeystore(ctx)
+			ks, err := buildKeystore(ctx, rt.cfg)
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			txid, err := account.OptInUSDC(ctx, rt.algc, ks, rt.meta.Address, rt.usdc)
+			txid, err := account.OptInUSDC(ctx, rt.algc, ks, rt.payer, rt.usdc)
 			if err != nil {
 				return err
 			}
@@ -121,17 +124,14 @@ func newWalletAddressCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "address",
 		Short:        "Print the bare wallet address on the configured network's rail (scriptable)",
+		Long:         "Prints the bare wallet address on the configured network's rail.\n\nWith ZS_GRANT_TOKEN set it is the agent key's.",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := f.resolveConfig()
 			if err != nil {
 				return err
 			}
-			m, err := defaultMetadata()
-			if err != nil {
-				return err
-			}
-			addr, err := payerAddress(cfg, m)
+			addr, err := payerAddr(cfg)
 			if err != nil {
 				return err
 			}

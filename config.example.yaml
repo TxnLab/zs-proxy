@@ -148,6 +148,20 @@ zs:
   #proxy_payer_addr: "ALGORAND58CHARADDRESS..."    # optional with one mnemonic; required with multiple
   #settlement_grace: "60s"                         # informational — contract enforces canonical
 
+  # Paying from a spending grant instead of a wallet, for a CI job, a server
+  # or any other agent. The grant's owner gives the agent a grant token, one
+  # string that holds the network, the grant and the agent's key. Set it in
+  # the environment as ZS_GRANT_TOKEN, since it is a secret, and leave this
+  # file alone: a network or payer here that isn't the token's is refused.
+  # concurrent_slots, fund, slots, withdraw and close-deposit are for a
+  # wallet's own funds and don't apply.
+  #
+  # Another loaded key, which pays the network fee when the agent disputes a
+  # receipt or refunds a ticket itself (env PROXY_ZS_FEE_PAYER_ADDR). Without
+  # one, an agent that holds no ALGO or SOL disputes nothing, and leaves a
+  # stuck ticket to the node or the grant's owner.
+  #fee_payer_addr: "ALGORAND58CHARADDRESS..."
+
   # How many escrow tickets this payer can hold open at once — raise it if
   # you run a lot of requests in parallel (several agents, wide tool fan-out).
   # The mechanism is funding, not a limiter: each ticket box needs a

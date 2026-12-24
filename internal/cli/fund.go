@@ -42,6 +42,9 @@ func newFundCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			if err := f.refuseOnGrant(); err != nil {
+				return err
+			}
 			cfg, err := f.resolveConfig()
 			if err != nil {
 				return err
@@ -58,7 +61,7 @@ func newFundCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 
-			info, err := account.Read(ctx, rt.algc, rt.meta.Address, rt.usdc)
+			info, err := account.Read(ctx, rt.algc, rt.payer, rt.usdc)
 			if err != nil {
 				return fmt.Errorf("read account: %w", err)
 			}
@@ -67,20 +70,20 @@ func newFundCmd() *cobra.Command {
 				switch rt.cfg.Algod.Network {
 				case "testnet":
 					if build.TestnetDispenserURL != "" {
-						if derr := dripTestnet(ctx, rt.meta.Address); derr != nil {
+						if derr := dripTestnet(ctx, rt.payer); derr != nil {
 							fmt.Fprintf(out, "auto-fund failed (%v) — fund manually:\n", derr)
-							printTestnetManual(out, rt.meta.Address)
+							printTestnetManual(out, rt.payer)
 						} else {
 							fmt.Fprintln(out, "✔ requested testnet funds from the dispenser")
 						}
 					} else {
-						printTestnetManual(out, rt.meta.Address)
+						printTestnetManual(out, rt.payer)
 					}
 				case "mainnet":
-					printMainnetFund(out, rt.meta.Address)
+					printMainnetFund(out, rt.payer)
 					suggestSpendCapIfUnset(out, rt.cfg)
 				default:
-					printTestnetManual(out, rt.meta.Address)
+					printTestnetManual(out, rt.payer)
 				}
 
 				if wait {
@@ -97,13 +100,13 @@ func newFundCmd() *cobra.Command {
 			// needed before the first open (USDC locks max_price; the pool
 			// backs the per-ticket box MBR so open() carries no ALGO leg).
 			if info.Funded() {
-				ks, err := buildKeystore(ctx)
+				ks, err := buildKeystore(ctx, rt.cfg)
 				if err != nil {
 					return err
 				}
 				if !info.OptedInUSDC {
 					fmt.Fprintln(out, "opting in to USDC…")
-					if _, err := account.OptInUSDC(ctx, rt.algc, ks, rt.meta.Address, rt.usdc); err != nil {
+					if _, err := account.OptInUSDC(ctx, rt.algc, ks, rt.payer, rt.usdc); err != nil {
 						return fmt.Errorf("usdc opt-in: %w", err)
 					}
 					fmt.Fprintln(out, "✔ opted in to USDC")
@@ -206,7 +209,7 @@ func pollFunded(ctx context.Context, out io.Writer, rt *runtimeEnv) (account.Inf
 	t := time.NewTicker(4 * time.Second)
 	defer t.Stop()
 	for {
-		info, err := account.Read(ctx, rt.algc, rt.meta.Address, rt.usdc)
+		info, err := account.Read(ctx, rt.algc, rt.payer, rt.usdc)
 		if err == nil && info.Funded() {
 			fmt.Fprintf(out, "✔ funded: %s\n", microAlgos(info.MicroAlgos))
 			return info, nil

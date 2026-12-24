@@ -13,6 +13,11 @@
 # The container's wallet is the encrypted *file* backend (a container has no OS
 # keychain), so ZEROSIGNAL_KEYSTORE_PASSPHRASE is what unlocks it, on every
 # command, not just setup.
+#
+# To pay from a spending grant there is no wallet to set up: swap the
+# passphrase for ZS_GRANT_TOKEN under `environment` below, then
+#
+#   ZS_GRANT_TOKEN='zsg1:…' docker compose up -d
 
 services:
   zs-proxy:
@@ -42,6 +47,9 @@ services:
       # Fails the command loudly if unset, rather than starting a proxy that
       # can't open its wallet. Put it in a git-ignored .env for compose.
       ZEROSIGNAL_KEYSTORE_PASSPHRASE: ${ZEROSIGNAL_KEYSTORE_PASSPHRASE:?set ZEROSIGNAL_KEYSTORE_PASSPHRASE}
+      # On a spending grant, this instead of the line above: the one string the
+      # grant's owner gave you. It is a secret, as the passphrase is.
+      # ZS_GRANT_TOKEN: ${ZS_GRANT_TOKEN:?set ZS_GRANT_TOKEN}
       # The most this proxy spends in a UTC day, whoever is calling it. The
       # proxy's own default is 0, no cap. Environment outranks a config.yaml in
       # the volume, so change the cap here; 0 removes it.

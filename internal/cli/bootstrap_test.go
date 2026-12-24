@@ -43,12 +43,12 @@ func isolateWalletState(t *testing.T) {
 	t.Setenv("ZEROSIGNAL_KEYSTORE_PASSPHRASE", "test-passphrase")
 	for _, e := range os.Environ() {
 		name, _, _ := strings.Cut(e, "=")
-		if strings.HasSuffix(name, "_MNEMONIC") || name == keystore.MnemonicURLsEnv {
+		if strings.HasSuffix(name, "_MNEMONIC") || name == keystore.MnemonicURLsEnv || name == config.EnvGrantToken {
 			t.Setenv(name, "") // registers the restore
 			os.Unsetenv(name)  // then remove it outright, leaving nothing to count
 		}
 	}
-	if wallet.DefaultExists() || hasEnvMnemonic() {
+	if wallet.DefaultExists() || hasEnvKey() {
 		t.Fatal("isolation failed: a wallet or env signer is still visible")
 	}
 }
@@ -403,19 +403,19 @@ func TestBuildSolanaKeystore_25WordWalletRefusal(t *testing.T) {
 	if _, err := w.Import(phrase, "testnet", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := buildSolanaKeystore(t.Context()); !errors.Is(err, wallet.ErrNoSolanaKey) {
+	if _, err := buildSolanaKeystore(t.Context(), &config.Config{}); !errors.Is(err, wallet.ErrNoSolanaKey) {
 		t.Errorf("25-word wallet: %v, want ErrNoSolanaKey", err)
 	}
 
 	// Beside an env 24-word phrase it pays with that.
 	t.Setenv("ZSTEST_MNEMONIC", abandonArt)
-	if sk, err := buildSolanaKeystore(t.Context()); err != nil || sk == nil {
+	if sk, err := buildSolanaKeystore(t.Context(), &config.Config{}); err != nil || sk == nil {
 		t.Errorf("25-word wallet beside an env phrase: %v", err)
 	}
 	// Beside a malformed env phrase it fails with that phrase's error, not
 	// the advice to replace the wallet.
 	t.Setenv("ZSTEST_MNEMONIC", strings.Repeat("abandon ", 11)+"zoo")
-	if _, err := buildSolanaKeystore(t.Context()); err == nil || errors.Is(err, wallet.ErrNoSolanaKey) {
+	if _, err := buildSolanaKeystore(t.Context(), &config.Config{}); err == nil || errors.Is(err, wallet.ErrNoSolanaKey) {
 		t.Errorf("25-word wallet beside a malformed env phrase: %v, want the phrase's own error", err)
 	}
 	os.Unsetenv("ZSTEST_MNEMONIC")
@@ -426,7 +426,7 @@ func TestBuildSolanaKeystore_25WordWalletRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("ZEROSIGNAL_KEYSTORE_PASSPHRASE", "not-the-passphrase")
-	if _, err := buildSolanaKeystore(t.Context()); err == nil || errors.Is(err, wallet.ErrNoSolanaKey) {
+	if _, err := buildSolanaKeystore(t.Context(), &config.Config{}); err == nil || errors.Is(err, wallet.ErrNoSolanaKey) {
 		t.Errorf("24-word wallet that won't open: %v, want its own error", err)
 	}
 }
@@ -746,20 +746,26 @@ func TestServiceWalletCheckApplies(t *testing.T) {
 
 // The keystore skips an empty *_MNEMONIC, so counting one as a signer would skip
 // the guided refusal only to fail later on zero loaded signers.
-func TestHasEnvMnemonic_EmptyValuesDoNotCount(t *testing.T) {
+func TestHasEnvKey_EmptyValuesDoNotCount(t *testing.T) {
 	isolateWalletState(t)
 	t.Setenv("TEST_PAYER_MNEMONIC", " \t")
 	t.Setenv(keystore.MnemonicURLsEnv, "  ")
-	if hasEnvMnemonic() {
-		t.Error("blank *_MNEMONIC / ZS_MNEMONIC_URLS counted as a signer")
+	t.Setenv(config.EnvGrantToken, " ")
+	if hasEnvKey() {
+		t.Error("blank *_MNEMONIC / ZS_MNEMONIC_URLS / ZS_GRANT_TOKEN counted as a signer")
 	}
+	t.Setenv(config.EnvGrantToken, "zsg1:")
+	if !hasEnvKey() {
+		t.Error("a non-empty ZS_GRANT_TOKEN wasn't counted")
+	}
+	t.Setenv(config.EnvGrantToken, "")
 	t.Setenv("TEST_PAYER_MNEMONIC", "word1 word2")
-	if !hasEnvMnemonic() {
+	if !hasEnvKey() {
 		t.Error("a non-empty *_MNEMONIC wasn't counted")
 	}
 	t.Setenv("TEST_PAYER_MNEMONIC", "")
 	t.Setenv(keystore.MnemonicURLsEnv, "signing=awssecretsmanager://x")
-	if !hasEnvMnemonic() {
+	if !hasEnvKey() {
 		t.Error("a non-empty ZS_MNEMONIC_URLS wasn't counted")
 	}
 }
