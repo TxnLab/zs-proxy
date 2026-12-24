@@ -45,9 +45,9 @@ func newGrantCmd() *cobra.Command {
 			"job's, a server's, any agent's. Each key you add to it has its own limits, and\n" +
 			"needs no money of its own. You can revoke one key at any time, or the whole\n" +
 			"grant, which returns what wasn't spent to this wallet.\n\n" +
-			"  zs-proxy grant create --usdc 20 --expires 30d          make a grant\n" +
-			"  zs-proxy grant key add 42 --generate --daily-limit 2   make an agent's key on it\n" +
-			"  zs-proxy grant key list 42                             see what each key has spent\n\n" +
+			"  zs-proxy grant create --usdc 20 --expires 30d   make a grant\n" +
+			"  zs-proxy grant key add 42 --daily-limit 2       make an agent's key on it\n" +
+			"  zs-proxy grant key list 42                      see what each key has spent\n\n" +
 			"The second prints a grant token, one string that is all the agent needs: it\n" +
 			"runs zs-proxy with the token in ZS_GRANT_TOKEN.",
 	}
@@ -471,7 +471,7 @@ func (e *grantOwnerEnv) printGrant(out io.Writer, g *zs.OwnedGrant, now time.Tim
 // that take one.
 func (e *grantOwnerEnv) printKeys(out io.Writer, g *zs.OwnedGrant, now time.Time) {
 	if len(g.Keys) == 0 {
-		fmt.Fprintf(out, "no agent keys on spending grant %s — `zs-proxy grant key add %s --generate` makes one\n", g.ID, g.ID)
+		fmt.Fprintf(out, "no agent keys on spending grant %s — `zs-proxy grant key add %s` makes one\n", g.ID, g.ID)
 		return
 	}
 	fmt.Fprintf(out, "%d agent key%s on spending grant %s\n", len(g.Keys), pluralS(len(g.Keys)), g.ID)
@@ -598,7 +598,7 @@ func newGrantCreateCmd() *cobra.Command {
 			return sentError(txid, err, settled+"look for the grant in `zs-proxy grant list` before you run this again, which would make another")
 		}
 		done(out, txid, "created spending grant "+id)
-		fmt.Fprintf(out, "\nnext: `zs-proxy grant key add %s --generate` adds a key for an agent\n", id)
+		fmt.Fprintf(out, "\nnext: `zs-proxy grant key add %s` makes a key for an agent\n", id)
 		return nil
 	})
 	t.bind(cmd, "30d", noLimit, anyOperator)
@@ -1046,13 +1046,8 @@ func (e *grantOwnerEnv) recover(ctx context.Context, out io.Writer, id, only str
 // ---- its keys --------------------------------------------------------------
 
 func newGrantKeyAddCmd() *cobra.Command {
-	var (
-		l        grantLimitFlags
-		generate bool
-	)
-	args := needing(cobra.RangeArgs(1, 2), func(a []string) bool { return generate != (len(a) == 2) },
-		"pass the agent's address (`zs-proxy wallet address` on its machine), or --generate to make a key for it")
-	cmd := grantCmd("add <grant> [agent-address]", "Add an agent key to a grant, with its own limits", args, true, func(cmd *cobra.Command, e *grantOwnerEnv, args []string) error {
+	var l grantLimitFlags
+	cmd := grantCmd("add <grant>", "Make an agent key on a grant, with its own limits, and print its grant token once", cobra.ExactArgs(1), true, func(cmd *cobra.Command, e *grantOwnerEnv, args []string) error {
 		ctx, out, id := cmd.Context(), cmd.OutOrStdout(), args[0]
 		g, err := e.Grant(ctx, id)
 		if err != nil {
@@ -1069,30 +1064,26 @@ func newGrantKeyAddCmd() *cobra.Command {
 		if err := e.covers(ctx, 0, costs.Key); err != nil {
 			return err
 		}
-		var agent string
-		if generate {
-			tok, err := zs.NewGrantToken(app.NetworkFor(e.cfg), id)
-			if err != nil {
-				return fmt.Errorf("make a grant token: %w", err)
-			}
-			agent = tok.Address()
-			// Before the key is added: that can land and this process never
-			// learn it, and nothing else holds the key.
-			fmt.Fprintf(out, "The agent's grant token. Copy it now, since it isn't kept and can't be shown again:\n\n")
-			fmt.Fprintf(out, "%s\n\n", tok.Encode())
-			fmt.Fprintf(out, "Set it as %s where the agent runs. zs-proxy needs nothing else there.\n", config.EnvGrantToken)
-			if tok.NeedsEndpoint() {
-				fmt.Fprintf(out, "Its config also has to name this config's endpoint, since the network has no name.\n")
-			}
-			fmt.Fprintf(out, "Keep it secret: whoever has it can spend from the grant.\n\n")
-		} else {
-			agent = args[1]
+		tok, err := zs.NewGrantToken(app.NetworkFor(e.cfg), id)
+		if err != nil {
+			return fmt.Errorf("make a grant token: %w", err)
 		}
+		agent := tok.Address()
+		// Before the key is added: that can land and this process never learn
+		// it, and nothing else holds the key.
+		fmt.Fprintf(out, "The agent's grant token. Copy it now, since it isn't kept and can't be shown again:\n\n")
+		fmt.Fprintf(out, "%s\n\n", tok.Encode())
+		if tok.NeedsEndpoint() {
+			fmt.Fprintf(out, "Set it as %s where the agent runs, in a config that names the same endpoint as this one,\nsince the network has no name.\n", config.EnvGrantToken)
+		} else {
+			fmt.Fprintf(out, "Set it as %s where the agent runs. zs-proxy needs nothing else there.\n", config.EnvGrantToken)
+		}
+		fmt.Fprintf(out, "Keep it secret: whoever has it can spend from the grant.\n\n")
 		fmt.Fprintf(out, "→ adding the key to spending grant %s…\n", id)
 		txid, err := e.AddKey(ctx, id, agent, limits)
 		switch {
 		case err == nil:
-		case generate && txid == "":
+		case txid == "":
 			return fmt.Errorf("%w\n  → the token above is no use, since its key isn't on the grant: throw it away", err)
 		default:
 			return sentError(txid, err, lookFirst(id))
@@ -1104,7 +1095,6 @@ func newGrantKeyAddCmd() *cobra.Command {
 		return nil
 	})
 	l.bind(cmd, " (default: the grant's expiry as it is now)", noLimit, strconv.Itoa(zs.DefaultDepositSlots))
-	cmd.Flags().BoolVar(&generate, "generate", false, "make a new key for the agent and print its grant token once")
 	return cmd
 }
 

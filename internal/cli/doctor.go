@@ -50,7 +50,7 @@ var solanaDoctorHints = map[string]map[zs.DoctorStatus]string{
 var grantDoctorHints = map[string]map[zs.DoctorStatus]string{
 	"algo":  {zs.DoctorWarn: "set zs.fee_payer_addr to another loaded key that holds ALGO"},
 	"sol":   {zs.DoctorWarn: "set zs.fee_payer_addr to another loaded key that holds SOL"},
-	"grant": {zs.DoctorFail: "only the grant's owner can change that; the agent key to add to it is `zs-proxy wallet address`"},
+	"grant": {zs.DoctorFail: "only the grant's owner can change that; `zs-proxy wallet address` prints the agent key to tell them"},
 }
 
 // hintFor is the check's hint, or none when the check failed on a read: the
@@ -62,7 +62,7 @@ func hintFor(c zs.DoctorCheck, cfg zs.Config) string {
 		return ""
 	}
 	if c.ID == "grant" && strings.HasSuffix(c.Message, grant.ReasonGrantNotFound.Text()) {
-		return "check zs.grant_id or ZS_GRANT_TOKEN, which may name another grant or another network's; the grant's owner has the right one"
+		return "the grant's owner may have closed it since making this token; they can give you one for another grant"
 	}
 	hints := doctorHints
 	switch {
@@ -106,10 +106,10 @@ func newDoctorCmd() *cobra.Command {
 					cfg.Algod.Network, cfg.Zs.EscrowAppID, cfg.Server.Listen)
 			}
 
-			// An agent key on a grant usually comes from the environment, and
-			// needs no wallet.
+			// On a grant only a fee payer's key can be the wallet's, and with no
+			// wallet the look at the keys below says it is missing.
 			exists := wallet.DefaultExists()
-			if needsWallet(cmd.Context(), cfg) && (exists || !onGrant(cfg) || !hasEnvKey()) {
+			if needsWallet(cmd.Context(), cfg) && (exists || !onGrant(cfg)) {
 				check(out, exists, "wallet present", "run `zs-proxy wallet login`, `zs-proxy wallet import`, or `zs-proxy wallet new`")
 				if !exists {
 					return nil
@@ -129,13 +129,11 @@ func newDoctorCmd() *cobra.Command {
 			// check already counts the nodes it couldn't reach.
 			sdkCfg := app.DoctorConfig(cfg, slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn})))
 			sdkCfg.Logger = slog.New(slog.DiscardHandler)
-			var address string
 			if onGrant(cfg) {
-				var ok bool
-				if address, ok = checkGrantKeys(cmd.Context(), out, cfg); !ok {
-					return nil
-				}
-			} else if address, err = payerAddr(cmd.Context(), cfg); err != nil {
+				checkGrantKeys(cmd.Context(), out, cfg)
+			}
+			address, err := payerAddr(cfg)
+			if err != nil {
 				check(out, false, "payer address", errMsg(err))
 				return nil
 			}

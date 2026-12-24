@@ -193,9 +193,9 @@ func TestHintFor_OnAGrant(t *testing.T) {
 			t.Errorf("%s: %s hint %q", rail.name, rail.coin, hints[rail.coin])
 		}
 	}
-	// No such grant is more often a mistyped id than a closed grant.
+	// The token names a grant its maker had, so one that isn't there has closed.
 	for _, c := range zs.DoctorChecks(zs.DoctorReadings{TicketMbr: 1, Grant: &zs.DoctorGrant{ID: "42", Refusal: grant.ReasonGrantNotFound}}) {
-		if h := hintFor(c, zs.Config{GrantID: "42"}); c.ID == "grant" && !strings.HasPrefix(h, "check zs.grant_id") {
+		if h := hintFor(c, zs.Config{GrantID: "42"}); c.ID == "grant" && !strings.Contains(h, "may have closed it") {
 			t.Errorf("no such grant: hint %q", h)
 		}
 	}

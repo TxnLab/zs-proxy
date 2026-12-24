@@ -539,7 +539,7 @@ func DoctorConfig(cfg *config.Config, log *slog.Logger) zs.Config {
 	verifier := buildTEEVerifier(h.TEE, log)
 	c := zs.Config{
 		Network:              NetworkFor(cfg),
-		GrantID:              h.GrantID,
+		GrantID:              h.GrantID(),
 		Privacy:              privacyMode(h.Privacy),
 		AllowPrivacyOverride: h.AllowPrivacyOverride,
 		RequireTEEModels:     h.TEE.RequireForModels,

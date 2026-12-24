@@ -152,20 +152,14 @@ zs:
   # or any other agent. The grant's owner gives the agent a grant token, one
   # string that holds the network, the grant and the agent's key. Set it in
   # the environment as ZS_GRANT_TOKEN, since it is a secret, and leave this
-  # file alone: a network, grant or payer here that isn't the token's is
-  # refused. concurrent_slots, fund, slots, withdraw and close-deposit are
-  # for a wallet's own funds and don't apply.
+  # file alone: a network or payer here that isn't the token's is refused.
+  # concurrent_slots, fund, slots, withdraw and close-deposit are for a
+  # wallet's own funds and don't apply.
   #
-  # An agent that made its own key has no token. It names the grant here: its
-  # number on Algorand, its address on Solana (env PROXY_ZS_GRANT_ID). The
-  # loaded mnemonic is then the key the owner listed on the grant, which needs
-  # no USDC, no ALGO or SOL and no ticket pool.
-  #grant_id: "42"
   # Another loaded key, which pays the network fee when the agent disputes a
   # receipt or refunds a ticket itself (env PROXY_ZS_FEE_PAYER_ADDR). Without
   # one, an agent that holds no ALGO or SOL disputes nothing, and leaves a
-  # stuck ticket to the node or the grant's owner. With two mnemonics loaded
-  # and no grant token, proxy_payer_addr must name the agent's.
+  # stuck ticket to the node or the grant's owner.
   #fee_payer_addr: "ALGORAND58CHARADDRESS..."
 
   # How many escrow tickets this payer can hold open at once — raise it if

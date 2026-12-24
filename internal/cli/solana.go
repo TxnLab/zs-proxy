@@ -45,7 +45,7 @@ const solanaTxFee = 5_000
 // wallet's address alone, so a wallet whose store doesn't open here can still
 // be inspected, once the address is recorded.
 func openSolanaRuntime(ctx context.Context, cfg *config.Config) (*solanaEnv, error) {
-	addr, err := payerAddr(ctx, cfg)
+	addr, err := payerAddr(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -167,8 +167,8 @@ func (e *solanaEnv) wallet(ctx context.Context) (*zs.SolanaWallet, error) {
 	// The zero key, for a payer with its own funds, when no grant is set.
 	var grantAddr solana.PublicKey
 	if onGrant(e.cfg) {
-		if grantAddr, err = solana.ParsePublicKey(e.cfg.Zs.GrantID); err != nil {
-			return nil, fmt.Errorf("zs.grant_id: %w", err)
+		if grantAddr, err = solana.ParsePublicKey(e.cfg.Zs.GrantID()); err != nil {
+			return nil, fmt.Errorf("the grant token's grant: %w", err)
 		}
 	}
 	return zs.NewSolanaWallet(ctx, zs.SolanaWalletConfig{

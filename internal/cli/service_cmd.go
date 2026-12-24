@@ -122,16 +122,18 @@ func runInstallService(cmd *cobra.Command, f *proxyFlags, printOnly bool, servic
 	// isn't auto-enabled (it needs ZEROSIGNAL_KEYSTORE_PASSPHRASE wired in first),
 	// so leave the daemon running until then. Idempotent on the Windows elevated
 	// relaunch: the parent already stopped it, so this is a no-op there.
+	rec, running, _ := daemon.Running()
+	// The service has no token, which is all that puts a proxy on a grant. One
+	// left disabled for its passphrase would still take the port once the daemon
+	// ends, so this holds for either backend, and after a crash as leavesGrant does.
+	if rec.GrantID != "" {
+		return errLeavesGrant(rec, running, "don't install the service")
+	}
 	fileBackend := wallet.UsesFileBackend()
-	if !fileBackend {
-		if rec, running, _ := daemon.Running(); running {
-			if cfg, err := f.resolveConfig(); rec.GrantID != "" && (err != nil || !onGrant(cfg)) {
-				return errLeavesGrant(rec.GrantID)
-			}
-			fmt.Fprintf(out, "→ stopping the self-managed daemon (pid %d) so the service can take over…\n", rec.PID)
-			if err := stopDaemon(cmd, rec, false); err != nil {
-				return fmt.Errorf("stop the running daemon before installing the service: %w", err)
-			}
+	if running && !fileBackend {
+		fmt.Fprintf(out, "→ stopping the self-managed daemon (pid %d) so the service can take over…\n", rec.PID)
+		if err := stopDaemon(cmd, rec, false); err != nil {
+			return fmt.Errorf("stop the running daemon before installing the service: %w", err)
 		}
 	}
 

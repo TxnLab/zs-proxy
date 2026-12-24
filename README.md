@@ -328,8 +328,9 @@ zs-proxy proxy start
 - **The token is a secret.** Whoever has it can spend from the grant within that key's limits.
   Give each agent its own, so its limits and its revocation are its own. The proxy reads it
   from the environment only, never from `config.yaml`.
-- **A config that names something else is refused,** such as another network, grant or
-  `proxy_payer_addr`. A wallet on the same machine isn't used or unlocked.
+- **A config that names something else is refused,** such as another network or
+  `proxy_payer_addr`. A wallet on the same machine isn't used or unlocked, unless you name it as
+  the fee payer below.
 - **`status`** shows the grant's balance, the key's limits and what it has spent. `fund`,
   `slots`, `withdraw`, `close-deposit`, `wallet opt-in` and `grant` are for a wallet's own
   funds, and refuse while a grant is set. Run one with `ZS_GRANT_TOKEN=` to reach the wallet again,
@@ -339,20 +340,16 @@ zs-proxy proxy start
   key that holds a little ALGO or SOL and name it in `PROXY_ZS_FEE_PAYER_ADDR`. Without one, the
   agent disputes nothing, and a stuck ticket waits for the node or the grant's owner to end it.
   Its money goes back to the grant either way.
-- **An agent can make its own key instead,** so that no one else ever holds it. Set its phrase in
-  any `*_MNEMONIC` variable and the grant in `PROXY_ZS_GRANT_ID` (a number on Algorand, an address
-  on Solana), and send the owner the address `zs-proxy wallet address` prints, to add to the grant.
 
 ### Making a grant
 
 You own the grants your wallet makes. Make one, then add a key to it for each agent:
 
 ```sh
-zs-proxy grant create --usdc 20 --expires 30d        # prints the grant's id, such as 42
-zs-proxy grant key add 42 --generate --daily-limit 2 # makes an agent's key and prints its grant token
-zs-proxy grant key add 42 <address>                  # or adds a key the agent made itself
-zs-proxy grant key list 42                           # its keys, their limits and what each has spent
-zs-proxy grant show 42                               # the same, and what the grant holds
+zs-proxy grant create --usdc 20 --expires 30d   # prints the grant's id, such as 42
+zs-proxy grant key add 42 --daily-limit 2       # makes an agent's key and prints its grant token
+zs-proxy grant key list 42                      # its keys, their limits and what each has spent
+zs-proxy grant show 42                          # the same, and what the grant holds
 ```
 
 The grant token is shown once and stored nowhere, so put it in the CI's secrets right away, as

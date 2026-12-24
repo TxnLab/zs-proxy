@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/TxnLab/zs-proxy/internal/app"
 	"github.com/TxnLab/zs-proxy/internal/build"
 	"github.com/TxnLab/zs-proxy/internal/config"
 	"github.com/TxnLab/zs-proxy/internal/daemon"
@@ -60,10 +61,8 @@ func (f *proxyFlags) daemonize(cmd *cobra.Command) error {
 	// to the TTY-less child via the inherited environment. Must run before
 	// bootstrap so a first-run wallet is created under the same passphrase
 	// (no second prompt). No-op for the OS-keychain backend (unattended-read).
-	if needsWallet(cmd.Context(), cfg) {
-		if err := ensureKeystorePassphrase(cmd); err != nil {
-			return err
-		}
+	if err := unlockWalletFor(cmd, cfg); err != nil {
+		return err
 	}
 
 	// Interactive first-run setup, identical to serve. Bootstrap must happen
@@ -76,15 +75,11 @@ func (f *proxyFlags) daemonize(cmd *cobra.Command) error {
 		return err
 	}
 
-	// Validate the wallet actually loads before backgrounding, so a wrong
-	// passphrase / denied keychain surfaces on the TTY instead of being buried
-	// in the daemon log.
-	keys, err := payerKeyOptions(cmd.Context(), cfg)
-	if err != nil {
-		return keyringHint(err)
+	if err := checkKeys(cmd, cfg); err != nil {
+		return err
 	}
 	if onGrant(cfg) {
-		warnIfGrantRefuses(cmd.Context(), cmd.ErrOrStderr(), cfg, keys)
+		warnIfGrantRefuses(cmd.Context(), cmd.ErrOrStderr(), cfg)
 	}
 
 	exe, err := os.Executable()
@@ -139,7 +134,7 @@ func (f *proxyFlags) daemonize(cmd *cobra.Command) error {
 		Listen:        listen,
 		Network:       cfg.NetworkName(),
 		NetworkFlag:   f.network,
-		GrantID:       cfg.Zs.GrantID,
+		GrantID:       cfg.Zs.GrantID(),
 		ConfigPath:    f.configPath,
 		LogPath:       logPath,
 		ExePath:       exe,
@@ -158,6 +153,26 @@ func (f *proxyFlags) daemonize(cmd *cobra.Command) error {
 	}
 	fmt.Fprintln(out, "  logs: zs-proxy proxy logs -f     stop: zs-proxy proxy stop")
 	return nil
+}
+
+// unlockWalletFor is ensureKeystorePassphrase for a cfg that may sign with the
+// wallet's key.
+func unlockWalletFor(cmd *cobra.Command, cfg *config.Config) error {
+	if !needsWallet(cmd.Context(), cfg) {
+		return nil
+	}
+	return ensureKeystorePassphrase(cmd)
+}
+
+// checkKeys loads the keys a daemon on cfg would, so that a wrong passphrase, a
+// denied keychain or a fee payer with no key surfaces on the TTY instead of being
+// buried in the daemon log.
+func checkKeys(cmd *cobra.Command, cfg *config.Config) error {
+	keys, err := payerKeyOptions(cmd.Context(), cfg)
+	if err != nil {
+		return keyringHint(err)
+	}
+	return app.CheckFeePayer(cfg, keys)
 }
 
 // childArgs reconstructs the foreground invocation for the detached child,
@@ -274,6 +289,9 @@ func newProxyStopCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			target := resolveTarget()
 			announceTargetPrecedence(cmd, target)
+			if target.stale != "" {
+				_ = daemon.Remove() // the one leavesGrant refuses over too
+			}
 			switch target.kind {
 			case targetDaemon:
 				return stopDaemon(cmd, target.daemon, true)
@@ -353,7 +371,7 @@ func newProxyStatusCmd() *cobra.Command {
 				return serviceStatus(cmd, &f)
 			case targetNone:
 				if target.stale != "" {
-					fmt.Fprintf(cmd.OutOrStdout(), "proxy: not running (cleared stale pidfile: %s)\n", target.stale)
+					fmt.Fprintf(cmd.OutOrStdout(), "proxy: not running (%s)\n", target.staleNote())
 				} else {
 					fmt.Fprintln(cmd.OutOrStdout(), "proxy: not running")
 				}
@@ -407,7 +425,7 @@ func restartNetwork(rec daemon.Record) string {
 //
 // And it won't take a daemon off a grant: from a shell without the token, a bare
 // restart would come back paying from the wallet, and report success.
-func (f *proxyFlags) checkRestart(rec daemon.Record) error {
+func (f *proxyFlags) checkRestart(cmd *cobra.Command, rec daemon.Record) error {
 	if f.network == "" && !config.GrantTokenSet() {
 		f.network = restartNetwork(rec)
 	}
@@ -416,15 +434,29 @@ func (f *proxyFlags) checkRestart(rec daemon.Record) error {
 		return err
 	}
 	if rec.GrantID != "" && !onGrant(cfg) {
-		return errLeavesGrant(rec.GrantID)
+		return errLeavesGrant(rec, true, "set "+config.EnvGrantToken+" here and try again")
 	}
-	return nil
+	if !onGrant(cfg) {
+		return nil
+	}
+	// A fee payer is the one part of a grant's setup outside the token, and a new
+	// proxy without its key would exit with the old one already stopped.
+	if err := unlockWalletFor(cmd, cfg); err != nil {
+		return err
+	}
+	return checkKeys(cmd, cfg)
 }
 
-func errLeavesGrant(id string) error {
-	return fmt.Errorf("the running proxy pays from spending grant %s, and this would replace it with one that pays from this machine's wallet.\n"+
-		"  → to stay on the grant, set %s here and try again\n"+
-		"  → to leave it, run `zs-proxy proxy stop` first", id, config.EnvGrantToken)
+// errLeavesGrant refuses to put a proxy that pays from the wallet where rec's paid
+// from a grant; stay is what to do instead to keep it there.
+func errLeavesGrant(rec daemon.Record, running bool, stay string) error {
+	was := "the last proxy here paid"
+	if running {
+		was = "the running proxy pays"
+	}
+	return fmt.Errorf("%s from spending grant %s, and this would replace it with one that pays from this machine's wallet.\n"+
+		"  → to stay on the grant, %s\n"+
+		"  → to leave it, run `zs-proxy proxy stop` first", was, rec.GrantID, stay)
 }
 
 func newProxyRestartCmd() *cobra.Command {
@@ -436,13 +468,16 @@ func newProxyRestartCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			target := resolveTarget()
 			announceTargetPrecedence(cmd, target)
+			if err := target.leavesGrant(); err != nil {
+				return err
+			}
 			if target.kind == targetService {
 				return serviceRestart(cmd)
 			}
 			if target.kind == targetDaemon {
 				// Before the stop, so a refusal leaves the daemon serving, and
 				// before stopDaemon clears the record.
-				if err := f.checkRestart(target.daemon); err != nil {
+				if err := f.checkRestart(cmd, target.daemon); err != nil {
 					return fmt.Errorf("%w\n  → nothing was changed: the proxy is still running (pid %d)", err, target.daemon.PID)
 				}
 				if err := stopDaemon(cmd, target.daemon, false); err != nil {

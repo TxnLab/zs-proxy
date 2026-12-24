@@ -6,7 +6,6 @@ package cli
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"math"
 	"strings"
@@ -20,22 +19,27 @@ import (
 	"github.com/TxnLab/zerosignal/go/grant"
 	"github.com/TxnLab/zerosignal/go/solana"
 	"github.com/TxnLab/zerosignal/go/solana/zsescrow"
-	sdkwallet "github.com/TxnLab/zerosignal/go/wallet"
 	"github.com/TxnLab/zerosignal/go/zs"
 
 	"github.com/TxnLab/zs-proxy/internal/config"
 	"github.com/TxnLab/zs-proxy/internal/wallet"
 )
 
-func grantConfig(rail string) *config.Config {
-	cfg := &config.Config{}
+func grantConfig(t *testing.T, rail string) *config.Config {
+	t.Helper()
+	n, id := zs.Testnet(), "42"
 	if rail == "solana" {
-		cfg.Solana.Cluster = "devnet"
-		cfg.Zs.GrantID = zsescrow.ProgramID.String()
-		return cfg
+		n, id = zs.SolanaDevnet(), zsescrow.ProgramID.String()
 	}
-	cfg.Algod.Network = "testnet"
-	cfg.Zs.GrantID = "42"
+	tok, err := zs.NewGrantToken(n, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	cfg.Zs.GrantToken = tok
+	if err := cfg.UseGrantToken(); err != nil {
+		t.Fatal(err)
+	}
 	return cfg
 }
 
@@ -51,19 +55,22 @@ func setEnvKey(t *testing.T, name string) string {
 	return acct.Address.String()
 }
 
-// The agent key is the one the daemon would choose, and only on a grant does a
-// machine with no wallet have a payer to report on.
+// On a grant the payer is the token's key, whatever else is loaded, so only
+// there does a machine with no wallet have one to report on.
 func TestPayerAddr(t *testing.T) {
 	isolateWalletState(t)
-	if _, err := payerAddr(t.Context(), grantConfig("algorand")); err == nil || !strings.Contains(err.Error(), "no wallet yet") {
-		t.Errorf("no key anywhere: %v", err)
+	setEnvKey(t, "OTHER_MNEMONIC")
+	onAGrant := func() {
+		t.Helper()
+		for _, rail := range []string{"algorand", "solana"} {
+			cfg := grantConfig(t, rail)
+			if got, err := payerAddr(cfg); err != nil || got != cfg.Zs.GrantToken.Address() {
+				t.Errorf("on a grant on %s = %q, %v; want the token's", rail, got, err)
+			}
+		}
 	}
-
-	env := setEnvKey(t, "AGENT_MNEMONIC")
-	if got, err := payerAddr(t.Context(), grantConfig("algorand")); err != nil || got != env {
-		t.Errorf("env key on a grant = %q, %v; want %q", got, err, env)
-	}
-	if _, err := payerAddr(t.Context(), &config.Config{}); err == nil || !strings.Contains(err.Error(), "no wallet yet") {
+	onAGrant()
+	if _, err := payerAddr(&config.Config{}); err == nil || !strings.Contains(err.Error(), "no wallet yet") {
 		t.Errorf("env key with no grant: %v, want the wallet to be required", err)
 	}
 
@@ -72,39 +79,9 @@ func TestPayerAddr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Two keys are loaded, so the daemon refuses to guess, and so must this.
-	if got, err := payerAddr(t.Context(), grantConfig("algorand")); !errors.Is(err, sdkwallet.ErrPayerUnchosen) {
-		t.Errorf("a wallet beside an env key = %q, %v; want ErrPayerUnchosen", got, err)
-	}
-	cfg := grantConfig("algorand")
-	cfg.Zs.ProxyPayerAddr = env
-	if got, err := payerAddr(t.Context(), cfg); err != nil || got != env {
-		t.Errorf("zs.proxy_payer_addr = %q, %v; want %q", got, err, env)
-	}
-	// The payer's own funds are the wallet's, whatever else is loaded.
-	if got, err := payerAddr(t.Context(), &config.Config{}); err != nil || got != meta.Address {
+	onAGrant()
+	if got, err := payerAddr(&config.Config{}); err != nil || got != meta.Address {
 		t.Errorf("no grant = %q, %v; want the wallet's %q", got, err, meta.Address)
-	}
-
-	// The wallet can be the agent key, on either rail.
-	t.Setenv("AGENT_MNEMONIC", "")
-	if got, err := payerAddr(t.Context(), grantConfig("algorand")); err != nil || got != meta.Address {
-		t.Errorf("wallet on a grant = %q, %v; want %q", got, err, meta.Address)
-	}
-	if got, err := payerAddr(t.Context(), grantConfig("solana")); err != nil || got != meta.SolanaAddress || got == "" {
-		t.Errorf("wallet on a Solana grant = %q, %v; want %q", got, err, meta.SolanaAddress)
-	}
-}
-
-func TestPayerAddr_SolanaEnvKey(t *testing.T) {
-	isolateWalletState(t)
-	t.Setenv("AGENT_MNEMONIC", abandonArt)
-	want, err := wallet.DeriveSolanaAddress(abandonArt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := payerAddr(t.Context(), grantConfig("solana")); err != nil || got != want {
-		t.Errorf("= %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -116,34 +93,37 @@ func TestOwnFundsCommandsRefuseOnAGrant(t *testing.T) {
 		{"fund"}, {"slots"}, {"slots", "5"}, {"withdraw", "1"}, {"close-deposit"}, {"wallet", "opt-in"},
 		{"grant", "create", "--usdc", "1"}, {"grant", "list"}, {"grant", "show", "1"}, {"grant", "fund", "1", "--usdc", "1"},
 		{"grant", "update", "1", "--expires", "1d"}, {"grant", "withdraw", "1", "--usdc", "1"}, {"grant", "revoke", "1"},
-		{"grant", "close", "1"}, {"grant", "tickets", "1"}, {"grant", "recover", "1", "--all"}, {"grant", "key", "add", "1", "--generate"}, {"grant", "key", "list", "1"},
+		{"grant", "close", "1"}, {"grant", "tickets", "1"}, {"grant", "recover", "1", "--all"}, {"grant", "key", "add", "1"}, {"grant", "key", "list", "1"},
 		{"grant", "key", "update", "1", "A", "--expires", "1d"}, {"grant", "key", "revoke", "1", "A"}, {"grant", "key", "delete", "1", "A"},
 	} {
-		for _, rail := range []struct{ network, id string }{
-			{"testnet", "42"}, {"solana-devnet", zsescrow.ProgramID.String()},
+		for _, rail := range []struct {
+			network  string
+			n        zs.Network
+			id       string
+			feePayer string
+		}{
+			{"testnet", zs.Testnet(), "42", crypto.GenerateAccount().Address.String()},
+			{"solana-devnet", zs.SolanaDevnet(), zsescrow.ProgramID.String(), zsescrow.ProgramID.String()},
 		} {
-			run := func(id string) error {
-				t.Setenv("PROXY_ZS_GRANT_ID", id)
+			run := func() error {
 				root := newRootCmd()
 				root.SetOut(io.Discard)
 				root.SetErr(io.Discard)
 				root.SetArgs(append(args, "--network", rail.network))
 				return root.ExecuteContext(t.Context())
 			}
-			if err := run(rail.id); err == nil || !strings.Contains(err.Error(), "zs.grant_id is set") || strings.Contains(err.Error(), "FEE_PAYER") {
-				t.Errorf("%v on %s: %v, want a refusal naming zs.grant_id", args, rail.network, err)
+			setGrantToken(t, rail.n, rail.id)
+			if err := run(); err == nil || !strings.Contains(err.Error(), "ZS_GRANT_TOKEN is set, so spending grant "+rail.id+" pays") || strings.Contains(err.Error(), "FEE_PAYER") {
+				t.Errorf("%v on %s: %v, want a refusal naming the token", args, rail.network, err)
 			}
 			// A fee payer has to go with the grant, or the config is refused.
-			feePayer := rail.id
-			if rail.network == "testnet" {
-				feePayer = crypto.GenerateAccount().Address.String()
-			}
-			t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", feePayer)
-			if err := run(rail.id); err == nil || !strings.Contains(err.Error(), "set PROXY_ZS_GRANT_ID and PROXY_ZS_FEE_PAYER_ADDR to an empty value") {
+			t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", rail.feePayer)
+			if err := run(); err == nil || !strings.Contains(err.Error(), "set ZS_GRANT_TOKEN and PROXY_ZS_FEE_PAYER_ADDR to an empty value") {
 				t.Errorf("%v on %s with a fee payer: %v, want both variables named", args, rail.network, err)
 			}
 			t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", "")
-			if err := run(""); err != nil && strings.Contains(err.Error(), "zs.grant_id is set") {
+			t.Setenv(config.EnvGrantToken, "")
+			if err := run(); err != nil && strings.Contains(err.Error(), "ZS_GRANT_TOKEN is set") {
 				t.Errorf("%v on %s with no grant: %v", args, rail.network, err)
 			}
 		}
@@ -222,7 +202,7 @@ func TestPrintGrantRefusal(t *testing.T) {
 	}
 	v.key = nil
 	printGrantRefusal(&out, v, now)
-	for _, want := range []string{"grant 42", "AGENT", "grant_key_not_found", "hasn't listed this agent key"} {
+	for _, want := range []string{"grant 42", "AGENT", "grant_key_not_found", "hasn't added this agent key"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("warning %q lacks %q", out.String(), want)
 		}

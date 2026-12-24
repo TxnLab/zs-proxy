@@ -124,14 +124,14 @@ func newWalletAddressCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "address",
 		Short:        "Print the bare wallet address on the configured network's rail (scriptable)",
-		Long:         "Prints the bare wallet address on the configured network's rail.\n\nWith ZS_GRANT_TOKEN or zs.grant_id set it is the agent key's, which the grant's owner adds to the grant.",
+		Long:         "Prints the bare wallet address on the configured network's rail.\n\nWith ZS_GRANT_TOKEN set it is the agent key's.",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := f.resolveConfig()
 			if err != nil {
 				return err
 			}
-			addr, err := payerAddr(cmd.Context(), cfg)
+			addr, err := payerAddr(cfg)
 			if err != nil {
 				return err
 			}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/TxnLab/zerosignal/go/keystore"
 	sdkwallet "github.com/TxnLab/zerosignal/go/wallet"
+	"github.com/TxnLab/zerosignal/go/zs"
 	"github.com/TxnLab/zerosignal/go/zs/tee"
 
 	"github.com/TxnLab/zs-proxy/internal/app"
@@ -35,11 +36,41 @@ import (
 // This is the single entry point main() calls.
 func Execute() {
 	configureSDK()
-	if err := newRootCmd().Execute(); err != nil {
-		// cobra already printed the error (SilenceErrors is false); just
-		// translate it into a non-zero exit, matching the old os.Exit(1).
+	if err := execute(os.Args[1:], os.Stderr); err != nil {
+		// Already printed; just translate it into a non-zero exit, matching the
+		// old os.Exit(1).
 		os.Exit(1)
 	}
+}
+
+// execute runs one command line, and prints the error it returns.
+func execute(args []string, errOut io.Writer) error {
+	// Before cobra, which quotes an argument it doesn't expect.
+	if err := refuseTokenArgs(args); err != nil {
+		fmt.Fprintln(errOut, "Error:", err)
+		return err
+	}
+	root := newRootCmd()
+	root.SetArgs(args)
+	return root.Execute() // cobra prints it: SilenceErrors is false
+}
+
+// refuseTokenArgs refuses a grant token on the command line, whichever command
+// or flag it is for: none takes one, and most refusals quote what they were given.
+func refuseTokenArgs(args []string) error {
+	for _, a := range args {
+		if !zs.LooksLikeGrantToken(a) {
+			continue
+		}
+		// An owner may hold only the token, and want to stop its key.
+		use := ""
+		if tok, err := zs.ParseGrantToken(a); err == nil {
+			use = fmt.Sprintf("\n  → its agent key is %s, on spending grant %s: name them by those", tok.Address(), tok.GrantID())
+		}
+		return fmt.Errorf("that is a whole grant token, which is a secret, and shells keep a history of their commands.%s\n"+
+			"  → to pay from its grant, set it in the environment as %s", use, config.EnvGrantToken)
+	}
+	return nil
 }
 
 // configureSDK sets the SDK's process-wide state before any command runs.
@@ -156,6 +187,9 @@ func (f *proxyFlags) run(cmd *cobra.Command) error {
 	}
 	target := resolveTarget()
 	announceTargetPrecedence(cmd, target)
+	if err := target.leavesGrant(); err != nil {
+		return err
+	}
 	// An interactive `proxy start` with a service installed and no live daemon:
 	// start the OS service rather than spawn a daemon that would fight it.
 	if routeStartToService(f.foreground, target.serviceInstalled, target.kind == targetDaemon) {
@@ -233,7 +267,7 @@ func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, a
 		return err
 	}
 	if onGrant(cfg) {
-		warnIfGrantRefuses(ctx, cmd.ErrOrStderr(), cfg, opts)
+		warnIfGrantRefuses(ctx, cmd.ErrOrStderr(), cfg)
 	}
 
 	guard := buildSpendGuard(cfg, cmd.ErrOrStderr())
@@ -265,7 +299,7 @@ func buildKeystore(ctx context.Context, cfg *config.Config) (*keystore.KeyStore,
 	}
 	if cfg.Zs.GrantToken != nil {
 		keys, env, err := grantTokenKeys(ctx, cfg)
-		if err != nil || app.CheckFeePayer(cfg, keys) == nil {
+		if err != nil || !feePayerInWallet(cfg, keys) {
 			return keys.Keystore, err
 		}
 		opts.EnvKeys = env
@@ -304,7 +338,25 @@ func needsWallet(ctx context.Context, cfg *config.Config) bool {
 		return cfg.Zs.GrantToken == nil
 	}
 	keys, _, err := grantTokenKeys(ctx, cfg)
-	return err == nil && app.CheckFeePayer(cfg, keys) != nil
+	return err == nil && feePayerInWallet(cfg, keys)
+}
+
+// feePayerInWallet is whether cfg's fee payer isn't among keys and may be the
+// wallet's, by the addresses the wallet's descriptor names, so that one it can't
+// be is refused without a wallet being unlocked for it.
+func feePayerInWallet(cfg *config.Config, keys app.Options) bool {
+	if app.CheckFeePayer(cfg, keys) == nil || !wallet.DefaultExists() {
+		return false
+	}
+	m, err := wallet.DefaultMetadata()
+	if err != nil {
+		return true // opening it says what is wrong with it
+	}
+	if cfg.OnSolana() {
+		// A wallet from before the descriptor held one doesn't say.
+		return m.SolanaAddress == "" || m.SolanaAddress == cfg.Zs.FeePayerAddr
+	}
+	return m.Address == cfg.Zs.FeePayerAddr
 }
 
 // payerKeyOptions loads the keys of the rail cfg pays on, as Run takes them.
@@ -330,7 +382,7 @@ func buildSolanaKeystore(ctx context.Context, cfg *config.Config) (*keystore.Sol
 	}
 	if cfg.Zs.GrantToken != nil {
 		keys, env, err := grantTokenKeys(ctx, cfg)
-		if err != nil || app.CheckFeePayer(cfg, keys) == nil {
+		if err != nil || !feePayerInWallet(cfg, keys) {
 			return keys.SolanaKeys, err
 		}
 		opts.EnvKeys = env

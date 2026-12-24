@@ -48,7 +48,7 @@ func (f *proxyFlags) openRuntime(ctx context.Context) (*runtimeEnv, error) {
 	}
 	// The address alone, so a wallet whose backend does not open in this
 	// session (a desktop keyring over SSH) can still be inspected and funded.
-	payer, err := payerAddr(ctx, cfg)
+	payer, err := payerAddr(cfg)
 	if err != nil {
 		return nil, err
 	}

@@ -114,7 +114,7 @@ func newTicketsCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if !onGrant(e.cfg) || len(solanaWalletTickets(st.views)) > 0 {
+				if !onGrant(e.cfg) {
 					if ps, perr := e.pool(cmd.Context()); perr == nil {
 						st.counted = &ps.OpenTickets
 					}
@@ -440,9 +440,9 @@ func printTicketFooter(ctx context.Context, out io.Writer, rt *runtimeEnv, pt pa
 	// — routine on a proxy serving requests — moves one and not the other. Only
 	// a mismatch that persists across runs means something leaked. The counter
 	// is the wallet's pool's, so only the wallet's own tickets are held to it,
-	// and an agent key with none of its own usually has no pool to read.
+	// and an agent key on a grant has no pool to read.
 	own := walletTickets(pt.views)
-	if !onGrant(rt.cfg) || len(own) > 0 {
+	if !onGrant(rt.cfg) {
 		if ps, err := readPoolStatus(ctx, rt.cfg, rt.payer); err == nil && ps.dep.OpenTickets != uint64(len(own)) {
 			fmt.Fprintf(out, "note: the contract counts %d open ticket(s) for this wallet, %d of its own listed above — expected if one opened or settled just now; a mismatch that persists is worth reporting.\n",
 				ps.dep.OpenTickets, len(own))
@@ -706,8 +706,8 @@ func postResolution(ctx context.Context, ec *escrow.Client, v ticketView, signer
 }
 
 // refundArgs and lapseArgs take the grant from the ticket, not the config: a
-// wallet that moved to a grant can still have tickets of its own open, and a
-// call that names the wrong one reverts.
+// wallet that another app used as an agent key can have tickets a grant paid for,
+// and a call that names the wrong one reverts.
 func refundArgs(v ticketView, payerAddr string, feePayer *escrow.FeePayer) escrow.RefundInactiveArgs {
 	return escrow.RefundInactiveArgs{
 		TicketIDRaw: v.idRaw,

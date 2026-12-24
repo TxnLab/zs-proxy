@@ -35,8 +35,10 @@ import (
 
 	protoalgod "github.com/TxnLab/zerosignal/go/algod"
 	"github.com/TxnLab/zerosignal/go/escrow"
+	"github.com/TxnLab/zerosignal/go/keystore"
 	"github.com/TxnLab/zerosignal/go/solana"
 	"github.com/TxnLab/zerosignal/go/solana/zsescrow"
+	"github.com/TxnLab/zerosignal/go/ticket"
 	"github.com/TxnLab/zerosignal/go/zs"
 
 	"github.com/TxnLab/zs-proxy/internal/app"
@@ -87,6 +89,9 @@ func wantOutput(t *testing.T, got string, want, absent []string) {
 }
 
 const testEscrowApp = 77
+
+// fakeEscrowNetwork is the network of a token for the app a fakeEscrowApp serves.
+var fakeEscrowNetwork = zs.Network{Algod: protoalgod.Config{Endpoint: "http://127.0.0.1:1"}, EscrowAppID: testEscrowApp}
 
 // fakeEscrowApp is an algod holding one escrow app.
 type fakeEscrowApp struct {
@@ -292,12 +297,11 @@ func (a *fakeEscrowApp) putTicket(id byte, payer types.Address, grantID uint64, 
 func TestGrantCommands_Algorand(t *testing.T) {
 	isolateWalletState(t)
 	a, config := newFakeEscrowApp(t)
-	agent, fees := setEnvKey(t, "AGENT_MNEMONIC"), ""
+	agent, fees := setGrantToken(t, fakeEscrowNetwork, "42"), ""
 	agentAddr, err := types.DecodeAddress(agent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PROXY_ZS_GRANT_ID", "42")
 	a.putGrant(agentAddr, 2)
 	refund := a.putTicket(1, agentAddr, 42, escrow.StatusOpen, escrow.PendingNone)
 	lapse := a.putTicket(2, agentAddr, 42, escrow.StatusPendingSettle, escrow.PendingByOperator)
@@ -326,7 +330,6 @@ func TestGrantCommands_Algorand(t *testing.T) {
 
 	// A fee payer no key is loaded for is refused before anything is sent.
 	fees = setEnvKey(t, "FEES_MNEMONIC")
-	t.Setenv("PROXY_ZS_PROXY_PAYER_ADDR", agent)
 	stranger := setEnvKey(t, "GONE_MNEMONIC")
 	t.Setenv("GONE_MNEMONIC", "")
 	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", stranger)
@@ -392,7 +395,7 @@ func TestGrantToken_RunsTheAgent(t *testing.T) {
 	generateWallet(t)
 	t.Setenv("ZEROSIGNAL_KEYSTORE_PASSPHRASE", "")
 	a, config := newFakeEscrowApp(t)
-	agent := setGrantToken(t, zs.Network{Algod: protoalgod.Config{Endpoint: "http://127.0.0.1:1"}, EscrowAppID: testEscrowApp}, "42")
+	agent := setGrantToken(t, fakeEscrowNetwork, "42")
 	agentAddr, err := types.DecodeAddress(agent)
 	if err != nil {
 		t.Fatal(err)
@@ -484,8 +487,8 @@ func TestGrantToken_WithAFeePayer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if got, err := choosePayer(cfg, keys); err != nil || got != agent {
-			t.Errorf("%s: pays as %q, %v; want the token's %q", tc.name, got, err, agent)
+		if cfg.Zs.ProxyPayerAddr != agent || !canSign(cfg, keys, agent) {
+			t.Errorf("%s: pays as %q; want the token's %q, its key loaded", tc.name, cfg.Zs.ProxyPayerAddr, agent)
 		}
 		if err := app.CheckFeePayer(cfg, keys); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
@@ -502,7 +505,7 @@ func TestResolveConfig_GrantToken(t *testing.T) {
 	}
 	setGrantToken(t, zs.Testnet(), "42")
 	for _, flag := range []string{"", "testnet"} {
-		if cfg, err := resolve(flag); err != nil || cfg.Algod.Network != "testnet" || cfg.Zs.EscrowAppID != 765860477 || cfg.Zs.GrantID != "42" {
+		if cfg, err := resolve(flag); err != nil || cfg.Algod.Network != "testnet" || cfg.Zs.EscrowAppID != 765860477 || cfg.Zs.GrantID() != "42" {
 			t.Errorf("--network %q: %v", flag, err)
 		}
 	}
@@ -527,14 +530,13 @@ func TestResolveConfig_GrantToken(t *testing.T) {
 func TestStart_WarnsOfAGrantThatWontPay(t *testing.T) {
 	isolateWalletState(t)
 	a, config := newFakeEscrowApp(t)
-	agent := setEnvKey(t, "AGENT_MNEMONIC")
+	agent := setGrantToken(t, fakeEscrowNetwork, "42")
 	agentAddr, err := types.DecodeAddress(agent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stranger := setEnvKey(t, "GONE_MNEMONIC")
 	t.Setenv("GONE_MNEMONIC", "")
-	t.Setenv("PROXY_ZS_GRANT_ID", "42")
 	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", stranger)
 	start := func() string {
 		_, stderr, err := execCLI(t, config, "proxy", "start", "--foreground")
@@ -549,7 +551,6 @@ func TestStart_WarnsOfAGrantThatWontPay(t *testing.T) {
 
 	// A wallet on the same machine isn't what pays, so it can stay empty.
 	generateWallet(t)
-	t.Setenv("PROXY_ZS_PROXY_PAYER_ADDR", agent)
 	wantOutput(t, start(), nil, []string{"⚠", "not funded"})
 }
 
@@ -557,8 +558,7 @@ func TestStart_WarnsOfAGrantThatWontPay(t *testing.T) {
 func TestDaemonize_WarnsOfAGrantThatWontPay(t *testing.T) {
 	isolateWalletState(t)
 	_, config := newFakeEscrowApp(t)
-	agent := setEnvKey(t, "AGENT_MNEMONIC")
-	t.Setenv("PROXY_ZS_GRANT_ID", "42")
+	agent := setGrantToken(t, fakeEscrowNetwork, "42")
 	t.Setenv(envShutdownToken, "")
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
@@ -582,29 +582,24 @@ func TestDaemonize_WarnsOfAGrantThatWontPay(t *testing.T) {
 // transport's minutes of retries.
 func TestWarnIfGrantRefuses_GivesUp(t *testing.T) {
 	isolateWalletState(t)
-	setEnvKey(t, "AGENT_MNEMONIC")
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(srv.Close)
 	prev := grantWarnTimeout
 	grantWarnTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { grantWarnTimeout = prev })
 
-	cfg := grantConfig("algorand")
+	cfg := grantConfig(t, "algorand")
 	cfg.Algod.ResolvedEndpoint, cfg.Zs.EscrowAppID = srv.URL, testEscrowApp
-	keys, err := payerKeyOptions(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var out bytes.Buffer
 	began := time.Now()
-	warnIfGrantRefuses(t.Context(), &out, cfg, keys)
+	warnIfGrantRefuses(t.Context(), &out, cfg)
 	if took := time.Since(began); took > 5*time.Second || out.Len() != 0 {
 		t.Errorf("took %v and printed %q; want to give up quietly", took, out.String())
 	}
 }
 
 // The doctor refuses the keys `proxy start` would, and still has the chain
-// judge the address the config names.
+// judge the token's.
 func TestDoctor_ChecksTheKeysOfAGrant(t *testing.T) {
 	isolateWalletState(t)
 	var diagnosed string
@@ -612,76 +607,51 @@ func TestDoctor_ChecksTheKeysOfAGrant(t *testing.T) {
 		diagnosed = addr
 		return zs.DoctorReport{}, nil
 	})
-	const config = "algod:\n  network: testnet\nserver:\n  listen: 127.0.0.1:0\n"
-	t.Setenv("PROXY_ZS_GRANT_ID", "42")
-	agent := setEnvKey(t, "AGENT_MNEMONIC")
-	stranger := setEnvKey(t, "GONE_MNEMONIC")
+	const testnet = "algod:\n  network: testnet\nserver:\n  listen: 127.0.0.1:0\n"
+	agent := setGrantToken(t, zs.Testnet(), "42")
+	fees, stranger := setEnvKey(t, "FEES_MNEMONIC"), setEnvKey(t, "GONE_MNEMONIC")
 	t.Setenv("GONE_MNEMONIC", "")
-	for _, tc := range []struct {
-		name, payer, feePayer string
-		want, absent          []string
-		diagnosed             string
-	}{
-		{"the lone key", "", "", []string{"✔ agent key loads"}, []string{"fee payer key"}, agent},
-		{"a payer that isn't loaded", stranger, "", []string{"✘ agent key loads — "}, nil, stranger},
-		{"a fee payer that isn't loaded", "", stranger, []string{"✔ agent key loads", "✘ fee payer key loads — zs.fee_payer_addr: " + stranger}, nil, agent},
-	} {
+	doctor := func(feePayer, sources string, want, absent []string) {
+		t.Helper()
 		diagnosed = ""
-		t.Setenv("PROXY_ZS_PROXY_PAYER_ADDR", tc.payer)
-		t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", tc.feePayer)
-		out, err := runCLI(t, config, "doctor")
+		t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", feePayer)
+		t.Setenv(keystore.MnemonicURLsEnv, sources)
+		out, err := runCLI(t, testnet, "doctor")
 		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
+			t.Fatal(err)
 		}
-		wantOutput(t, out, tc.want, append(tc.absent, "wallet present"))
-		if diagnosed != tc.diagnosed {
-			t.Errorf("%s: diagnosed %q, want %q", tc.name, diagnosed, tc.diagnosed)
+		wantOutput(t, out, want, absent)
+		if diagnosed != agent {
+			t.Errorf("diagnosed %q, want the token's %q", diagnosed, agent)
 		}
 	}
+	const agentLoads, wallets = "✔ agent key loads", "wallet"
+	doctor("", unreadableKeys, []string{agentLoads}, []string{"fee payer key", wallets})
+	doctor(fees, "", []string{agentLoads, "✔ fee payer key loads"}, []string{wallets})
+	doctor(stranger, "", []string{agentLoads, "✘ fee payer key loads — zs.fee_payer_addr: " + stranger}, []string{wallets + " present"})
+	doctor(fees, unreadableKeys, []string{agentLoads, "✘ fee payer key loads — load keys from the environment"}, []string{wallets})
 
-	fees := setEnvKey(t, "FEES_MNEMONIC")
-	t.Setenv("PROXY_ZS_PROXY_PAYER_ADDR", agent)
-	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", fees)
-	out, err := runCLI(t, config, "doctor")
+	generateWallet(t)
+	meta, err := wallet.DefaultMetadata()
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantOutput(t, out, []string{"✔ agent key loads", "✔ fee payer key loads"}, nil)
+	doctor(fees, "", []string{agentLoads, "✔ fee payer key loads"}, []string{wallets})
+	doctor(meta.Address, "", []string{"✔ wallet present", "✔ wallet store opens", agentLoads, "✔ fee payer key loads"}, nil)
+}
 
-	// A key that can't be read leaves the grant to judge for the address.
-	diagnosed = ""
-	phrase := os.Getenv("AGENT_MNEMONIC")
-	t.Setenv("AGENT_MNEMONIC", "not a phrase")
-	if out, err = runCLI(t, config, "doctor"); err != nil {
-		t.Fatal(err)
-	}
-	wantOutput(t, out, []string{"✘ agent key loads — "}, nil)
-	if diagnosed != agent {
-		t.Errorf("diagnosed %q with a key that doesn't load, want %q", diagnosed, agent)
-	}
-	t.Setenv("AGENT_MNEMONIC", phrase)
-
-	// Two keys and no choice between them leaves nothing to diagnose.
-	diagnosed = ""
-	t.Setenv("PROXY_ZS_PROXY_PAYER_ADDR", "")
-	if out, err = runCLI(t, config, "doctor"); err != nil {
-		t.Fatal(err)
-	}
-	wantOutput(t, out, []string{"✘ agent key loads — "}, nil)
-	if diagnosed != "" {
-		t.Errorf("diagnosed %q with no agent key chosen", diagnosed)
-	}
-
-	// Without a grant an environment key is no wallet.
-	t.Setenv("PROXY_ZS_GRANT_ID", "")
-	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", "")
-	if out, err = runCLI(t, config, "doctor"); err != nil {
+// Without a grant an environment key is no wallet.
+func TestDoctor_NeedsAWalletOffAGrant(t *testing.T) {
+	isolateWalletState(t)
+	setEnvKey(t, "PAYER_MNEMONIC")
+	out, err := runCLI(t, "algod:\n  network: testnet\nserver:\n  listen: 127.0.0.1:0\n", "doctor")
+	if err != nil {
 		t.Fatal(err)
 	}
 	wantOutput(t, out, []string{"✘ wallet present"}, []string{"agent key"})
 }
 
-// A wallet that is or was an agent key too: only its own tickets hold its pool
+// A wallet another host used as an agent key: only its own tickets hold its pool
 // open, and each frozen one is said to be split with whoever paid for it.
 func TestWalletCommands_TicketsAGrantPaidFor(t *testing.T) {
 	isolateWalletState(t)
@@ -718,15 +688,12 @@ func TestWalletCommands_TicketsAGrantPaidFor(t *testing.T) {
 		t.Errorf("close-deposit with its own ticket frozen: %v; want a refusal naming it alone", err)
 	}
 
-	// The counter check holds for the wallet's own tickets, on a grant as off it.
+	// The counter check holds for the wallet's own tickets.
 	a.poolTickets = 3
-	for _, id := range []string{"", "42"} {
-		t.Setenv("PROXY_ZS_GRANT_ID", id)
-		if out, err = runCLI(t, config, "tickets"); err != nil {
-			t.Fatalf("tickets: %v", err)
-		}
-		wantOutput(t, out, []string{"counts 3 open ticket(s) for this wallet, 1 of its own listed"}, nil)
+	if out, err = runCLI(t, config, "tickets"); err != nil {
+		t.Fatalf("tickets: %v", err)
 	}
+	wantOutput(t, out, []string{"counts 3 open ticket(s) for this wallet, 1 of its own listed"}, nil)
 }
 
 // fakeSolanaRPC is a cluster holding the program's accounts.
@@ -910,17 +877,12 @@ func setEnvSolanaKey(t *testing.T, name string) solana.PublicKey {
 func TestGrantCommands_Solana(t *testing.T) {
 	isolateWalletState(t)
 	c, config := newFakeSolanaRPC(t)
-	t.Setenv("AGENT_MNEMONIC", abandonArt)
-	addr, err := wallet.DeriveSolanaAddress(abandonArt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := c.d.Grant(solana.PublicKey{5}, 1)
+	addr := setGrantToken(t, zs.Network{Rail: ticket.RailSolana, Solana: zs.SolanaNetwork{RPCEndpoint: "http://127.0.0.1:1", Program: c.d.Program}}, id.String())
 	agent, err := solana.ParsePublicKey(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := c.d.Grant(solana.PublicKey{5}, 1)
-	t.Setenv("PROXY_ZS_GRANT_ID", id.String())
 	expires := time.Now().Add(24 * time.Hour).Unix()
 	put(t, c, id, 2*solanaRent(zsescrow.TicketSize), &zsescrow.Grant{Version: zsescrow.AccountVersion, Status: zsescrow.GrantActive, Owner: solana.PublicKey{5}, ID: 1,
 		OpenTickets: 1, KeyCount: 1, ExpiresAt: expires, DailyLimit: 5_000_000}, zsescrow.DecodeGrant)
@@ -949,7 +911,6 @@ func TestGrantCommands_Solana(t *testing.T) {
 	}
 
 	feeKey := setEnvSolanaKey(t, "FEES_MNEMONIC")
-	t.Setenv("PROXY_ZS_PROXY_PAYER_ADDR", addr)
 	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", solana.PublicKey{6}.String())
 	if _, err = runCLI(t, config, "tickets", "recover", "--all"); err == nil || !strings.Contains(err.Error(), "zs.fee_payer_addr: "+solana.PublicKey{6}.String()+" is not among") || len(c.takeSent()) != 0 {
 		t.Errorf("recover with a fee payer that isn't loaded: %v", err)
@@ -967,7 +928,7 @@ func TestGrantCommands_Solana(t *testing.T) {
 		t.Errorf("the refund names %v; want the fee payer first, the grant and the agent's key", keys)
 	}
 
-	// With both keys loaded, the doctor judges the one the config names.
+	// With both keys loaded, the doctor judges the token's.
 	var diagnosed string
 	stubDiagnose(t, func(_ context.Context, _ zs.Config, addr string) (zs.DoctorReport, error) {
 		diagnosed = addr
@@ -1010,13 +971,10 @@ func TestWalletCommands_TicketsAGrantPaidFor_Solana(t *testing.T) {
 		strings.Contains(err.Error(), granted) || len(c.takeSent()) != 0 {
 		t.Errorf("close-deposit with its own ticket frozen: %v; want a refusal naming it alone", err)
 	}
-	// The counter check holds for the wallet's own tickets, on a grant as off it.
+	// The counter check holds for the wallet's own tickets.
 	pool(3)
-	for _, id := range []string{"", solana.PublicKey{5}.String()} {
-		t.Setenv("PROXY_ZS_GRANT_ID", id)
-		if out, err = runCLI(t, config, "tickets"); err != nil {
-			t.Fatalf("tickets: %v", err)
-		}
-		wantOutput(t, out, []string{"counts 3 open ticket(s) for this wallet, 1 of its own listed"}, nil)
+	if out, err = runCLI(t, config, "tickets"); err != nil {
+		t.Fatalf("tickets: %v", err)
 	}
+	wantOutput(t, out, []string{"counts 3 open ticket(s) for this wallet, 1 of its own listed"}, nil)
 }

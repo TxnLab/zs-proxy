@@ -6,13 +6,21 @@ package cli
 
 import (
 	"bytes"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/algorand/go-algorand-sdk/v2/crypto"
+
+	"github.com/TxnLab/zerosignal/go/keystore"
 	"github.com/TxnLab/zerosignal/go/solana/zsescrow"
 	sdkwallet "github.com/TxnLab/zerosignal/go/wallet"
 	"github.com/TxnLab/zerosignal/go/zs"
@@ -24,6 +32,17 @@ import (
 	"github.com/TxnLab/zs-proxy/internal/paths"
 	"github.com/TxnLab/zs-proxy/internal/wallet"
 )
+
+// unreadableKeys names a source of keys with no such scheme, which fails without
+// the retries a missing file gets.
+const unreadableKeys = "fees=nowhere://x"
+
+func canSign(cfg *config.Config, keys app.Options, addr string) bool {
+	if cfg.OnSolana() {
+		return keys.SolanaKeys.HasAccount(addr)
+	}
+	return keys.Keystore.HasAccount(addr)
+}
 
 // A wallet nothing would sign with stays locked: here it can't be opened, so
 // reaching for it is an error.
@@ -79,11 +98,62 @@ func TestGrantToken_LeavesTheWalletLocked(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		if got, err := choosePayer(cfg, keys); err != nil || got != agent {
-			t.Errorf("%s: pays as %q, %v; want the token's %q", tc.name, got, err, agent)
+		if cfg.Zs.ProxyPayerAddr != agent || !canSign(cfg, keys, agent) {
+			t.Errorf("%s: pays as %q; want the token's %q, its key loaded", tc.name, cfg.Zs.ProxyPayerAddr, agent)
 		}
 		if err := app.CheckFeePayer(cfg, keys); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+
+	// A fee payer that is neither the environment's nor the wallet's is refused by
+	// name, not by a passphrase the wallet asks for.
+	for _, tc := range []struct {
+		n    zs.Network
+		id   string
+		fees string
+	}{
+		{zs.Testnet(), "42", crypto.GenerateAccount().Address.String()},
+		{zs.SolanaDevnet(), solanaGrant, solanaGrant},
+	} {
+		setGrantToken(t, tc.n, tc.id)
+		t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", tc.fees)
+		cfg, err := (&proxyFlags{configPath: filepath.Join(t.TempDir(), "none.yaml")}).resolveConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if needsWallet(t.Context(), cfg) {
+			t.Errorf("fee payer %s: needs a wallet that isn't its", tc.fees)
+		}
+		cmd, _ := bootstrapCmd()
+		cmd.SetContext(t.Context())
+		if err := checkKeys(cmd, cfg); err == nil || !strings.Contains(err.Error(), "zs.fee_payer_addr: "+tc.fees+" is not among the loaded keys") {
+			t.Errorf("fee payer %s: %v", tc.fees, err)
+		}
+	}
+
+	// Nor does the token's key wait on another source, which a fee payer's may
+	// be in: one that can't be read is no reason to unlock the wallet either.
+	agent := setGrantToken(t, zs.Testnet(), "42")
+	t.Setenv(keystore.MnemonicURLsEnv, unreadableKeys)
+	for _, fees := range []string{"", algoFees} {
+		t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", fees)
+		cfg, err := (&proxyFlags{configPath: filepath.Join(t.TempDir(), "none.yaml")}).resolveConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if needsWallet(t.Context(), cfg) {
+			t.Errorf("fee payer %q: an unreadable source reads as a need for the wallet", fees)
+		}
+		keys, err := payerKeyOptions(t.Context(), cfg)
+		if fees != "" {
+			if err == nil {
+				t.Error("the source a fee payer's key may be in wasn't read")
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(keys.Keystore.Addresses(), []string{agent}) {
+			t.Errorf("with no fee payer, the token's key: %v", err)
 		}
 	}
 }
@@ -132,6 +202,18 @@ func TestRestart_KeepsADaemonOnItsGrant(t *testing.T) {
 		t.Errorf("a restart onto a config that is refused: %v, stopped %t", err, stopped())
 	}
 
+	// The new one would exit on a fee payer it has no key for.
+	setGrantToken(t, zs.Testnet(), "42")
+	stranger := crypto.GenerateAccount().Address.String()
+	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", stranger)
+	if _, err = runCLI(t, testnetConfig, "proxy", "restart"); err == nil || !strings.Contains(err.Error(), stranger+" is not among the loaded keys") ||
+		!strings.Contains(err.Error(), "still running") || stopped() {
+		t.Errorf("a restart without the fee payer's key: %v, stopped %t", err, stopped())
+	}
+	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", "")
+	cmd, _ := bootstrapCmd()
+	cmd.SetContext(t.Context())
+
 	// A new token names its own network, so the old daemon's isn't inherited.
 	path := filepath.Join(t.TempDir(), "none.yaml")
 	for _, tc := range []struct {
@@ -150,7 +232,7 @@ func TestRestart_KeepsADaemonOnItsGrant(t *testing.T) {
 			id = zsescrow.ProgramID.String()
 		}
 		setGrantToken(t, tc.n, id)
-		if err := (&proxyFlags{configPath: path}).checkRestart(tc.rec); err != nil {
+		if err := (&proxyFlags{configPath: path}).checkRestart(cmd, tc.rec); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
@@ -158,8 +240,244 @@ func TestRestart_KeepsADaemonOnItsGrant(t *testing.T) {
 	// A wallet's daemon keeps its network, and needs no token.
 	t.Setenv(config.EnvGrantToken, "")
 	f := &proxyFlags{configPath: path}
-	if err := f.checkRestart(daemon.Record{Network: "testnet"}); err != nil || f.network != "testnet" {
+	if err := f.checkRestart(cmd, daemon.Record{Network: "testnet"}); err != nil || f.network != "testnet" {
 		t.Errorf("a wallet's restart: %v, on %q", err, f.network)
+	}
+	// Unless the user names another.
+	f = &proxyFlags{configPath: path, network: "mainnet"}
+	if err := f.checkRestart(cmd, daemon.Record{Network: "testnet"}); err != nil || f.network != "mainnet" {
+		t.Errorf("a restart onto mainnet: %v, on %q", err, f.network)
+	}
+}
+
+// A daemon that crashed, or that a reboot ended, was still on its grant: starting
+// one that pays from the wallet in its place takes a `proxy stop` first.
+func TestStart_AfterAGrantsDaemonDied(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a unix child process as the dead daemon")
+	}
+	isolateWalletState(t)
+	generateWallet(t)
+	_, chain := newFakeEscrowApp(t)
+	t.Setenv(envShutdownToken, "")
+	real := spawnDaemon
+	t.Cleanup(func() { spawnDaemon = real })
+	spawned := errors.New("spawned")
+	spawnDaemon = func(string, []string, string) (int, error) { return 0, spawned }
+	pid := deadPID(t)
+	died := func(id string) {
+		t.Helper()
+		if err := daemon.Write(daemon.Record{PID: pid, Listen: "127.0.0.1:0", GrantID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	died("42")
+	// Asking about it first doesn't lose that.
+	out, err := runCLI(t, chain, "proxy", "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutput(t, out, []string{"not running", "it paid from spending grant 42"}, []string{"cleared"})
+	for _, command := range []string{"start", "restart"} {
+		if _, err := runCLI(t, chain, "proxy", command); err == nil || errors.Is(err, spawned) || !strings.Contains(err.Error(), "the last proxy here paid from spending grant 42") {
+			t.Errorf("%s without the token: %v", command, err)
+		}
+	}
+	agent := setGrantToken(t, fakeEscrowNetwork, "42")
+	for _, command := range []string{"start", "restart"} {
+		if _, err := runCLI(t, chain, "proxy", command); !errors.Is(err, spawned) {
+			t.Errorf("%s with the token of %s: %v", command, agent, err)
+		}
+	}
+
+	// Stopped, it is the user's word that the grant is done with.
+	t.Setenv(config.EnvGrantToken, "")
+	stop := func() error {
+		cmd := newRootCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"proxy", "stop"})
+		return cmd.ExecuteContext(t.Context())
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(t, chain, "proxy", "start"); !errors.Is(err, spawned) {
+		t.Errorf("start after a stop: %v", err)
+	}
+	// One that paid from the wallet holds nothing up.
+	died("")
+	if _, err := runCLI(t, chain, "proxy", "restart"); !errors.Is(err, spawned) {
+		t.Errorf("restart of a wallet's daemon: %v", err)
+	}
+
+	// With a service installed the stop is the service's, and is that word too.
+	if !service.Supported() {
+		return
+	}
+	t.Setenv("PATH", t.TempDir()) // no service manager can be run, so this machine's own is safe
+	unit, err := service.UnitPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.MkdirAll(filepath.Dir(unit), 0o700), os.WriteFile(unit, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	died("42")
+	if target := resolveTarget(); target.kind != targetService || target.leavesGrant() == nil {
+		t.Fatalf("target %+v; want the service, refused for the grant", target)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveTarget().leavesGrant(); err != nil {
+		t.Errorf("after the stop: %v", err)
+	}
+}
+
+// deadPID is the pid of a process that has ended.
+func deadPID(t *testing.T) int {
+	t.Helper()
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	return dead.Process.Pid
+}
+
+// A file wallet that is the fee payer has to be unlocked where there is a
+// terminal, since a daemon has none.
+func TestStart_UnlocksAFeePayersWallet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a unix child process as the stand-in daemon")
+	}
+	isolateWalletState(t)
+	generateWallet(t)
+	meta, err := wallet.DefaultMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, chain := newFakeEscrowApp(t)
+	setGrantToken(t, fakeEscrowNetwork, "42")
+	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", meta.Address)
+	// Unset, since an empty one is tried as a passphrase. t.Setenv, which
+	// isolateWalletState called, restores it.
+	if err := os.Unsetenv("ZEROSIGNAL_KEYSTORE_PASSPHRASE"); err != nil {
+		t.Fatal(err)
+	}
+	const locked = "the encrypted-file wallet needs a passphrase but stdin isn't a terminal"
+	if _, err := runCLI(t, chain, "proxy", "start"); err == nil || !strings.Contains(err.Error(), locked) {
+		t.Errorf("start: %v", err)
+	}
+	stopped := standInDaemon(t, daemon.Record{GrantID: "42"})
+	if _, err := runCLI(t, chain, "proxy", "restart"); err == nil || !strings.Contains(err.Error(), locked) || !strings.Contains(err.Error(), "still running") || stopped() {
+		t.Errorf("restart: %v, stopped %t", err, stopped())
+	}
+}
+
+// No command takes a token, and cobra or the SDK would quote it.
+func TestExecute_RefusesATokenOnTheCommandLine(t *testing.T) {
+	isolateWalletState(t)
+	tok, err := zs.NewGrantToken(zs.Testnet(), "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := tok.Encode()
+	secret := token[len(token)-43:]
+	for _, args := range [][]string{
+		{token},
+		{"doctor", "--network=" + token},
+		{"grant", "show", token},
+		{"grant", "key", "revoke", "42", token},
+		{"grant", "key", "revoke", "42", token[:len(token)-1]},
+		{"tickets", `"` + token + `"`},
+	} {
+		var out bytes.Buffer
+		err := execute(args, &out)
+		if err == nil || !strings.Contains(err.Error(), "that is a whole grant token") || strings.Contains(err.Error()+out.String(), secret[:20]) || !strings.Contains(out.String(), "Error: ") {
+			t.Errorf("%s: refused without the reason, or with the secret in it", strings.Join(args[:len(args)-1], " "))
+		}
+		// An owner with only the token can still find the key to revoke.
+		if whole := args[len(args)-1] == token; whole != strings.Contains(out.String(), "its agent key is "+tok.Address()+", on spending grant 42") {
+			t.Errorf("%s: names the key: %t", strings.Join(args[:len(args)-1], " "), !whole)
+		}
+	}
+}
+
+// What the wallet's descriptor says decides whether the fee payer may be its.
+func TestFeePayerInWallet(t *testing.T) {
+	isolateWalletState(t)
+	setGrantToken(t, zs.SolanaDevnet(), zsescrow.ProgramID.String())
+	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", zsescrow.ProgramID.String()) // no key here is its
+	cfg, err := (&proxyFlags{configPath: filepath.Join(t.TempDir(), "none.yaml")}).resolveConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if needsWallet(t.Context(), cfg) {
+		t.Error("needs a wallet where there is none")
+	}
+	generateWallet(t)
+	if needsWallet(t.Context(), cfg) {
+		t.Error("needs a wallet that names another address")
+	}
+	dir, err := paths.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "wallet.json")
+	meta, err := wallet.DefaultMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unnamed := bytes.Replace(descriptor, []byte(meta.SolanaAddress), nil, 1)
+	for name, content := range map[string][]byte{"doesn't name its Solana address": unnamed, "can't be read": []byte("{")} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if m, err := wallet.DefaultMetadata(); err == nil && m.SolanaAddress != "" {
+			t.Fatalf("a descriptor that %s still names %s", name, m.SolanaAddress)
+		}
+		if !needsWallet(t.Context(), cfg) {
+			t.Errorf("a descriptor that %s: the wallet isn't opened to find out", name)
+		}
+	}
+}
+
+// The record is all that says a daemon is on a grant once its shell is gone.
+func TestStart_RecordsTheGrant(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a unix child process as the stand-in daemon")
+	}
+	isolateWalletState(t)
+	_, chain := newFakeEscrowApp(t)
+	setGrantToken(t, fakeEscrowNetwork, "42")
+	healthy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer healthy.Close()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(chain), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PROXY_SERVER_LISTEN", healthy.Listener.Addr().String())
+	t.Setenv(envShutdownToken, "")
+	real := spawnDaemon
+	t.Cleanup(func() { spawnDaemon = real })
+	spawnDaemon = func(string, []string, string) (int, error) {
+		standInDaemon(t, daemon.Record{})
+		rec, _, err := daemon.Running()
+		return rec.PID, err
+	}
+	cmd, _ := bootstrapCmd()
+	cmd.SetContext(t.Context())
+	if err := (&proxyFlags{configPath: path}).daemonize(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := daemon.Read(); err != nil || !ok || rec.ExePath == "" || rec.GrantID != "42" {
+		t.Errorf("recorded %+v, %v; want the start's own record, on grant 42", rec, err)
 	}
 }
 
@@ -199,15 +517,29 @@ func TestServiceCommands_RefuseWithAGrantToken(t *testing.T) {
 }
 
 // Installing the service stops a daemon first, so it mustn't take one off its
-// grant either.
+// grant either. A file wallet's service is left for the user to enable, and
+// would take the port once the daemon ends.
 func TestInstallService_KeepsADaemonOnItsGrant(t *testing.T) {
 	if runtime.GOOS == "windows" || !service.Supported() {
 		t.Skip("uses a unix child process as the stand-in daemon")
 	}
 	isolateWalletState(t)
 	generateWallet(t)
-	// A wallet in the keychain, by its descriptor alone, which is all this reads:
-	// a file wallet's install leaves the daemon alone.
+	stopped := standInDaemon(t, daemon.Record{Network: "testnet", GrantID: "42"})
+	crashed := deadPID(t)
+	t.Setenv("PATH", t.TempDir()) // as in the test above
+	refused := func(wallet, was string) {
+		t.Helper()
+		cmd, _ := bootstrapCmd()
+		cmd.SetContext(t.Context())
+		err := runInstallService(cmd, &proxyFlags{}, false, "", false)
+		if err == nil || !strings.Contains(err.Error(), was+" from spending grant 42") || !strings.Contains(err.Error(), "don't install the service") || stopped() {
+			t.Errorf("a %s wallet: %v, stopped %t; want the refusal with the daemon serving", wallet, err, stopped())
+		}
+	}
+	refused("file", "the running proxy pays")
+
+	// A wallet in the keychain, by its descriptor alone, which is all this reads.
 	dir, err := paths.StateDir()
 	if err != nil {
 		t.Fatal(err)
@@ -224,11 +556,11 @@ func TestInstallService_KeepsADaemonOnItsGrant(t *testing.T) {
 	if wallet.UsesFileBackend() {
 		t.Fatal("the wallet still reads as a file wallet, so the test would prove nothing")
 	}
-	stopped := standInDaemon(t, daemon.Record{Network: "testnet", GrantID: "42"})
-	t.Setenv("PATH", t.TempDir()) // as in the test above
-	cmd, _ := bootstrapCmd()
-	cmd.SetContext(t.Context())
-	if err := runInstallService(cmd, &proxyFlags{}, false, "", false); err == nil || !strings.Contains(err.Error(), "pays from spending grant 42") || stopped() {
-		t.Errorf("%v, stopped %t; want the refusal with the daemon serving", err, stopped())
+	refused("keychain", "the running proxy pays")
+
+	// Nor does it take the place of one that crashed.
+	if err := daemon.Write(daemon.Record{PID: crashed, GrantID: "42"}); err != nil {
+		t.Fatal(err)
 	}
+	refused("keychain", "the last proxy here paid")
 }

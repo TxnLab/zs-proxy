@@ -20,42 +20,31 @@ import (
 	"github.com/TxnLab/zerosignal/go/zs"
 )
 
-func TestGrant_YAMLAndEnv(t *testing.T) {
+func TestFeePayer_YAMLAndEnv(t *testing.T) {
 	clearProxyEnv(t)
-	setValidEscrowEnv(t)
-	feePayer, _, _, err := ticket.GenerateAlgorandKeypair()
-	if err != nil {
-		t.Fatal(err)
+	var addrs [2]string
+	for i := range addrs {
+		var err error
+		if addrs[i], _, _, err = ticket.GenerateAlgorandKeypair(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	path := filepath.Join(t.TempDir(), "cfg.yaml")
-	if err := os.WriteFile(path, []byte("zs:\n  grant_id: 42\n  fee_payer_addr: "+feePayer+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	yaml := "zs: {fee_payer_addr: " + addrs[0] + "}"
+	t.Setenv(EnvGrantToken, grantToken(t, zs.Testnet(), "42").Encode())
+	if cfg, err := loadYAML(t, yaml); err != nil || cfg.Zs.FeePayerAddr != addrs[0] {
+		t.Errorf("from YAML: %v", err)
 	}
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
+	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", addrs[1])
+	if cfg, err := loadYAML(t, yaml); err != nil || cfg.Zs.FeePayerAddr != addrs[1] {
+		t.Errorf("from the environment: %v", err)
 	}
-	if cfg.Zs.GrantID != "42" || cfg.Zs.FeePayerAddr != feePayer {
-		t.Errorf("from YAML: grant %q, fee payer %q", cfg.Zs.GrantID, cfg.Zs.FeePayerAddr)
-	}
-
-	// An empty variable takes the file's grant away, which is how a wallet's
-	// own commands are run on a machine configured for a grant.
-	t.Setenv("PROXY_ZS_GRANT_ID", "")
+	// Emptying both is how a wallet's own commands are run on a machine
+	// configured for a grant.
+	t.Setenv(EnvGrantToken, "")
 	t.Setenv("PROXY_ZS_FEE_PAYER_ADDR", "")
-	if cfg, err = Load(path); err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.Zs.GrantID != "" || cfg.Zs.FeePayerAddr != "" {
-		t.Errorf("emptied by the environment: grant %q, fee payer %q", cfg.Zs.GrantID, cfg.Zs.FeePayerAddr)
-	}
-
-	t.Setenv("PROXY_ZS_GRANT_ID", "7")
-	if cfg, err = Load(path); err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.Zs.GrantID != "7" {
-		t.Errorf("from the environment: grant %q, want 7", cfg.Zs.GrantID)
+	setValidEscrowEnv(t)
+	if cfg, err := loadYAML(t, yaml); err != nil || cfg.Zs.FeePayerAddr != "" {
+		t.Errorf("emptied by the environment: %v", err)
 	}
 }
 
@@ -100,8 +89,8 @@ func TestGrantToken_IsAllAnAgentNeeds(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		if cfg.NetworkName() != tc.network || cfg.Zs.EscrowAppID != tc.app || cfg.Zs.GrantID != tc.grant || cfg.Zs.ProxyPayerAddr != tok.Address() {
-			t.Errorf("%s: on %s, app %d, grant %s, payer %s", tc.name, cfg.NetworkName(), cfg.Zs.EscrowAppID, cfg.Zs.GrantID, cfg.Zs.ProxyPayerAddr)
+		if cfg.NetworkName() != tc.network || cfg.Zs.EscrowAppID != tc.app || cfg.Zs.GrantID() != tc.grant || cfg.Zs.ProxyPayerAddr != tok.Address() {
+			t.Errorf("%s: on %s, app %d, grant %s, payer %s", tc.name, cfg.NetworkName(), cfg.Zs.EscrowAppID, cfg.Zs.GrantID(), cfg.Zs.ProxyPayerAddr)
 		}
 		if tc.app == 0 && cfg.Solana.ResolvedProgram.IsZero() {
 			t.Errorf("%s: no program", tc.name)
@@ -123,6 +112,7 @@ func TestGrantToken_BesideOtherSettings(t *testing.T) {
 	tok := grantToken(t, zs.Testnet(), "42")
 	sol := grantToken(t, zs.SolanaDevnet(), zsescrow.ProgramID.String())
 	custom := grantToken(t, zs.Network{Algod: algod.Config{Endpoint: "http://127.0.0.1:4001"}, EscrowAppID: 1006}, "7")
+	solCustom := grantToken(t, zs.Network{Rail: ticket.RailSolana, Solana: zs.SolanaNetwork{RPCEndpoint: "http://127.0.0.1:8899", Program: zsescrow.ProgramID}}, zsescrow.ProgramID.String())
 	other, _, _, err := ticket.GenerateAlgorandKeypair()
 	if err != nil {
 		t.Fatal(err)
@@ -133,20 +123,20 @@ func TestGrantToken_BesideOtherSettings(t *testing.T) {
 		yaml  string
 		want  string // "" for accepted
 	}{
-		{"the same settings again", tok.Encode(), "algod: {network: testnet}\nzs: {escrow_app_id: 765860477, grant_id: 42, proxy_payer_addr: " + tok.Address() + "}", ""},
+		{"the same settings again", tok.Encode(), "algod: {network: testnet}\nzs: {escrow_app_id: 765860477, proxy_payer_addr: " + tok.Address() + "}", ""},
 		{"an endpoint of its own", tok.Encode(), "algod: {endpoint: 'http://127.0.0.1:4001'}", ""},
 		{"a fee payer", tok.Encode(), "zs: {fee_payer_addr: " + other + "}", ""},
 		{"the agent as its fee payer", tok.Encode(), "zs: {fee_payer_addr: " + tok.Address() + "}", "is the agent key itself"},
 		{"another network", tok.Encode(), "algod: {network: mainnet}", "ZS_GRANT_TOKEN doesn't match the network this proxy is set to"},
 		{"another rail", tok.Encode(), "solana: {cluster: devnet}", "ZS_GRANT_TOKEN doesn't match"},
 		{"another escrow", tok.Encode(), "zs: {escrow_app_id: 7}", "ZS_GRANT_TOKEN doesn't match"},
-		{"another grant", tok.Encode(), "zs: {grant_id: 7}", "zs.grant_id is 7, and ZS_GRANT_TOKEN names 42"},
 		{"another payer", tok.Encode(), "zs: {proxy_payer_addr: " + other + "}", "zs.proxy_payer_addr is " + other + ", and ZS_GRANT_TOKEN names " + tok.Address()},
 		{"another program", sol.Encode(), "solana: {program: " + solana.PublicKey{3}.String() + "}", "ZS_GRANT_TOKEN doesn't match"},
 		{"a program that isn't one", sol.Encode(), "solana: {program: x}", "solana.program: "},
 		{"a network with no name", custom.Encode(), "", "set algod.endpoint (solana.rpc_endpoint on Solana) to the endpoint the grant's owner uses"},
 		{"its endpoint", custom.Encode(), "algod: {endpoint: 'http://127.0.0.1:4001'}", ""},
 		{"its endpoint and another escrow", custom.Encode(), "algod: {endpoint: 'http://127.0.0.1:4001'}\nzs: {escrow_app_id: 7}", "ZS_GRANT_TOKEN doesn't match"},
+		{"a Solana network with no name, its endpoint and another program", solCustom.Encode(), "solana: {rpc_endpoint: 'http://127.0.0.1:8899', program: " + solana.PublicKey{3}.String() + "}", "ZS_GRANT_TOKEN doesn't match"},
 		{"a token cut short", tok.Encode()[:len(tok.Encode())-5], "", "ZS_GRANT_TOKEN: the grant token's secret is cut short"},
 	} {
 		t.Setenv(EnvGrantToken, tc.token)
@@ -161,18 +151,43 @@ func TestGrantToken_BesideOtherSettings(t *testing.T) {
 
 	// Put in a setting it isn't for, whether or not it is also where it belongs,
 	// it is refused without being quoted.
+	secret := tok.Encode()[len(tok.Encode())-43:]
+	misplaced := func(where string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), where+" holds a whole grant token") || strings.Contains(err.Error(), secret) {
+			t.Errorf("a token in %s: %v", where, err)
+		}
+	}
+	const testnet = "algod: {network: testnet}\nzs: {escrow_app_id: 765860477}"
 	for _, beside := range []string{"", tok.Encode()} {
-		for _, name := range []string{"PROXY_ZS_GRANT_ID", "PROXY_ZS_PROXY_PAYER_ADDR", "PROXY_ZS_FEE_PAYER_ADDR"} {
-			for _, extra := range []string{"algod: {network: testnet}\nzs: {escrow_app_id: 765860477}", "solana: {cluster: devnet}"} {
-				t.Setenv(EnvGrantToken, beside)
-				t.Setenv(name, " "+tok.Encode())
-				_, err := loadYAML(t, extra)
-				if err == nil || !strings.Contains(err.Error(), "holds a whole grant token") || strings.Contains(err.Error(), tok.Encode()[60:]) {
-					t.Errorf("a token in %s: %v", name, err)
-				}
-				t.Setenv(name, "")
+		t.Setenv(EnvGrantToken, beside)
+		for _, name := range []string{"PROXY_ZS_PROXY_PAYER_ADDR", "PROXY_ZS_FEE_PAYER_ADDR", "PROXY_ALGOD_NETWORK", "PROXY_SOLANA_CLUSTER"} {
+			// Whole, of a kind this version can't read, or in the quotes an env
+			// file left on it.
+			for _, value := range []string{" " + tok.Encode(), "zsg2" + tok.Encode()[4:], `"` + tok.Encode() + `"`} {
+				t.Setenv(name, value)
+				_, err := loadYAML(t, testnet)
+				misplaced(name, err)
+			}
+			// Unset, since an empty network counts as one. t.Setenv restores it.
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
 			}
 		}
+		// A setting nothing reads too, which would otherwise leave the proxy off
+		// the grant without a word.
+		for _, setting := range []string{"proxy_payer_addr", "grant_token"} {
+			_, err := loadYAML(t, "algod: {network: testnet}\nzs:\n  escrow_app_id: 765860477\n  "+setting+": "+tok.Encode())
+			misplaced("line 4", err)
+		}
+		_, err := loadYAML(t, "algod: {network: testnet}\nzs:\n  escrow_app_id: "+tok.Encode())
+		misplaced("line 3", err)
+		_, err = loadYAML(t, "zs: {grant_token: '"+tok.Encode()+"', escrow_app_id: 765860477}\nalgod: {network: testnet}")
+		misplaced("line 1", err)
+	}
+	t.Setenv(EnvGrantToken, "")
+	if _, err := loadYAML(t, testnet+"\n# "+tok.Encode()); err != nil {
+		t.Errorf("a token in a comment: %v", err)
 	}
 
 	// A command that never pays reads the config without it.
@@ -183,42 +198,40 @@ func TestGrantToken_BesideOtherSettings(t *testing.T) {
 
 	// Emptied, it is out of the way of the machine's own wallet.
 	t.Setenv(EnvGrantToken, " ")
-	if cfg, err := loadYAML(t, "algod: {network: testnet}\nzs: {escrow_app_id: 765860477}"); err != nil || cfg.Zs.GrantToken != nil || cfg.Zs.GrantID != "" {
+	if cfg, err := loadYAML(t, "algod: {network: testnet}\nzs: {escrow_app_id: 765860477}"); err != nil || cfg.Zs.GrantToken != nil || cfg.Zs.GrantID() != "" {
 		t.Errorf("an empty token: %v", err)
 	}
 }
 
-func TestValidate_Grant(t *testing.T) {
+func TestValidate_FeePayer(t *testing.T) {
 	algo, _, _, err := ticket.GenerateAlgorandKeypair()
 	if err != nil {
 		t.Fatal(err)
 	}
 	account := zsescrow.ProgramID.String()
+	onAlgorand, onSolana := grantToken(t, zs.Testnet(), "42"), grantToken(t, zs.SolanaDevnet(), account)
 	for _, tc := range []struct {
-		name            string
-		solana          bool
-		grant, feePayer string
-		want            string // "" for valid
+		name     string
+		solana   bool
+		grant    *zs.GrantToken
+		feePayer string
+		want     string // "" for valid
 	}{
-		{name: "Algorand", grant: "42"},
-		{name: "Algorand with a fee payer", grant: "42", feePayer: algo},
-		{name: "Algorand grant 0", grant: "0", want: "zs.grant_id"},
-		{name: "a Solana grant on Algorand", grant: account, want: "zs.grant_id"},
-		{name: "a Solana fee payer on Algorand", grant: "42", feePayer: account, want: "zs.fee_payer_addr"},
-		{name: "a fee payer with no grant", feePayer: algo, want: "set ZS_GRANT_TOKEN or zs.grant_id"},
-		{name: "Solana", solana: true, grant: account},
-		{name: "Solana with a fee payer", solana: true, grant: account, feePayer: account},
-		{name: "an Algorand grant on Solana", solana: true, grant: "42", want: "zs.grant_id"},
-		{name: "the zero address", solana: true, grant: solana.PublicKey{}.String(), want: "zs.grant_id"},
-		{name: "an Algorand fee payer on Solana", solana: true, grant: account, feePayer: algo, want: "zs.fee_payer_addr"},
-		{name: "a Solana fee payer with no grant", solana: true, feePayer: account, want: "set ZS_GRANT_TOKEN or zs.grant_id"},
+		{name: "none on Algorand", grant: onAlgorand},
+		{name: "Algorand", grant: onAlgorand, feePayer: algo},
+		{name: "a Solana address on Algorand", grant: onAlgorand, feePayer: account, want: "zs.fee_payer_addr"},
+		{name: "no grant on Algorand", feePayer: algo, want: "set ZS_GRANT_TOKEN, or remove it"},
+		{name: "none on Solana", solana: true, grant: onSolana},
+		{name: "Solana", solana: true, grant: onSolana, feePayer: account},
+		{name: "an Algorand address on Solana", solana: true, grant: onSolana, feePayer: algo, want: "zs.fee_payer_addr"},
+		{name: "no grant on Solana", solana: true, feePayer: account, want: "set ZS_GRANT_TOKEN, or remove it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := baseValidConfig(t)
 			if tc.solana {
 				cfg = solanaValidConfig(t)
 			}
-			cfg.Zs.GrantID, cfg.Zs.FeePayerAddr = tc.grant, tc.feePayer
+			cfg.Zs.GrantToken, cfg.Zs.FeePayerAddr = tc.grant, tc.feePayer
 			err := validate(cfg)
 			if tc.want == "" {
 				if err != nil {
@@ -232,9 +245,9 @@ func TestValidate_Grant(t *testing.T) {
 		})
 	}
 	for _, cfg := range []*Config{baseValidConfig(t), solanaValidConfig(t)} {
-		cfg.Zs.GrantID, cfg.Zs.FeePayerAddr = "42", algo
+		cfg.Zs.GrantToken, cfg.Zs.FeePayerAddr = onAlgorand, algo
 		if cfg.OnSolana() {
-			cfg.Zs.GrantID, cfg.Zs.FeePayerAddr = account, solana.PublicKey{3}.String()
+			cfg.Zs.GrantToken, cfg.Zs.FeePayerAddr = onSolana, solana.PublicKey{3}.String()
 		}
 		cfg.Zs.ProxyPayerAddr = cfg.Zs.FeePayerAddr
 		if err := validate(cfg); err == nil || !strings.Contains(err.Error(), "is the agent key itself") {

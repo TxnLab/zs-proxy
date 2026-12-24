@@ -16,49 +16,28 @@ import (
 	"github.com/TxnLab/zerosignal/go/grant"
 	"github.com/TxnLab/zerosignal/go/solana"
 	"github.com/TxnLab/zerosignal/go/solana/rpc"
-	sdkwallet "github.com/TxnLab/zerosignal/go/wallet"
 
 	"github.com/TxnLab/zs-proxy/internal/app"
 	"github.com/TxnLab/zs-proxy/internal/config"
 )
 
-// Paying from a spending grant: ZS_GRANT_TOKEN, or zs.grant_id beside a key of
-// the agent's own. The payer is then an agent key, which usually comes from the
-// environment of a machine with no wallet, and it holds nothing: the grant's
-// owner funds the grant and lists the key on it.
+// Paying from a spending grant, with ZS_GRANT_TOKEN. The payer is then the
+// token's agent key, usually on a machine with no wallet, and it holds nothing:
+// the grant's owner funds the grant.
 
-func onGrant(cfg *config.Config) bool { return cfg.Zs.GrantID != "" }
+func onGrant(cfg *config.Config) bool { return cfg.Zs.GrantToken != nil }
 
-// payerAddr is the address that pays on cfg's rail: the wallet's, or on a
-// grant the agent key's, chosen as the daemon chooses it. A lone wallet
-// answers without being unlocked.
-func payerAddr(ctx context.Context, cfg *config.Config) (string, error) {
+// payerAddr is the address that pays on cfg's rail: the wallet's, which answers
+// without being unlocked, or on a grant the agent key's.
+func payerAddr(cfg *config.Config) (string, error) {
 	if onGrant(cfg) {
-		if cfg.Zs.ProxyPayerAddr != "" {
-			return cfg.Zs.ProxyPayerAddr, nil
-		}
-		if hasEnvKey() {
-			keys, err := payerKeyOptions(ctx, cfg)
-			if err != nil {
-				return "", err
-			}
-			return choosePayer(cfg, keys)
-		}
+		return cfg.Zs.GrantToken.Address(), nil
 	}
 	meta, err := defaultMetadata()
 	if err != nil {
 		return "", err
 	}
 	return payerAddress(cfg, meta)
-}
-
-// choosePayer is app.Run's choice of the paying address among keys.
-func choosePayer(cfg *config.Config, keys app.Options) (string, error) {
-	want := cfg.Zs.ProxyPayerAddr
-	if cfg.OnSolana() {
-		return sdkwallet.ChooseSolanaPayer(want, keys.SolanaKeys)
-	}
-	return sdkwallet.ChoosePayer(want, keys.Keystore)
 }
 
 // refuseOnGrant stops a command that moves the payer's own funds, which on a
@@ -71,38 +50,29 @@ func (f *proxyFlags) refuseOnGrant() error {
 	if !onGrant(cfg) {
 		return nil
 	}
-	set, empty := "zs.grant_id", "PROXY_ZS_GRANT_ID"
-	if cfg.Zs.GrantToken != nil {
-		set, empty = config.EnvGrantToken, config.EnvGrantToken
-	}
+	empty := config.EnvGrantToken
 	if cfg.Zs.FeePayerAddr != "" {
 		// Validation refuses a fee payer with no grant to serve.
 		empty += " and PROXY_ZS_FEE_PAYER_ADDR"
 	}
 	return fmt.Errorf("%s is set, so spending grant %s pays and its owner funds it; this command is for a wallet's own funds. "+
-		"To run it for the wallet on this machine, set %s to an empty value", set, cfg.Zs.GrantID, empty)
+		"To run it for the wallet on this machine, set %s to an empty value", config.EnvGrantToken, cfg.Zs.GrantID(), empty)
 }
 
 // checkGrantKeys is the doctor's look at the keys an agent on a grant signs
-// with, by the rules `proxy start` refuses them by. The address is the agent's,
-// which the chain checks can still judge when its key isn't loaded.
-func checkGrantKeys(ctx context.Context, out io.Writer, cfg *config.Config) (agent string, ok bool) {
-	agent = cfg.Zs.ProxyPayerAddr
+// with, by the rules `proxy start` refuses them by. The agent's is in the token,
+// so beside a fee payer a key that can't be read is the fee payer's.
+func checkGrantKeys(ctx context.Context, out io.Writer, cfg *config.Config) {
 	keys, err := payerKeyOptions(ctx, cfg)
-	if err != nil {
-		check(out, false, "agent key loads", errMsg(err))
-		return agent, agent != ""
+	if cfg.Zs.FeePayerAddr == "" {
+		check(out, err == nil, "agent key loads", errMsg(err))
+		return
 	}
-	chosen, err := choosePayer(cfg, keys)
-	check(out, err == nil, "agent key loads", errMsg(err))
+	check(out, true, "agent key loads", "")
 	if err == nil {
-		agent = chosen
+		err = app.CheckFeePayer(cfg, keys)
 	}
-	if cfg.Zs.FeePayerAddr != "" {
-		err := app.CheckFeePayer(cfg, keys)
-		check(out, err == nil, "fee payer key loads", errMsg(err))
-	}
-	return agent, agent != ""
+	check(out, err == nil, "fee payer key loads", errMsg(err))
 }
 
 // grantView is a grant and one agent's key on it, as read now. A nil record is
@@ -116,7 +86,7 @@ type grantView struct {
 }
 
 func readGrant(ctx context.Context, cfg *config.Config, agent string) (grantView, error) {
-	v := grantView{id: cfg.Zs.GrantID, agent: agent}
+	v := grantView{id: cfg.Zs.GrantID(), agent: agent}
 	if cfg.OnSolana() {
 		e, err := newSolanaRuntime(ctx, cfg, agent)
 		if err != nil {
@@ -159,10 +129,7 @@ func (v grantView) refusal(now time.Time) grant.Reason {
 
 // runGrantStatus is status for an agent key on a grant, on either rail.
 func runGrantStatus(ctx context.Context, out io.Writer, cfg *config.Config) error {
-	agent, err := payerAddr(ctx, cfg)
-	if err != nil {
-		return err
-	}
+	agent := cfg.Zs.GrantToken.Address()
 	v, err := readGrant(ctx, cfg, agent)
 	if err != nil {
 		return fmt.Errorf("read spending grant %s: %w", v.id, err)
@@ -238,16 +205,12 @@ var grantWarnTimeout = 10 * time.Second
 // warnIfGrantRefuses says at startup what warnIfUnfunded says of a wallet: the
 // proxy comes up, and what its requests lack. A read that fails stays quiet,
 // since each request reads the grant again.
-func warnIfGrantRefuses(ctx context.Context, out io.Writer, cfg *config.Config, keys app.Options) {
-	agent, err := choosePayer(cfg, keys)
-	if err != nil {
-		return // app.Run refuses it
-	}
+func warnIfGrantRefuses(ctx context.Context, out io.Writer, cfg *config.Config) {
 	// The transport retries an endpoint that is down for minutes, and the proxy
 	// waits for this.
 	ctx, cancel := context.WithTimeout(ctx, grantWarnTimeout)
 	defer cancel()
-	v, err := readGrant(ctx, cfg, agent)
+	v, err := readGrant(ctx, cfg, cfg.Zs.GrantToken.Address())
 	if err != nil {
 		return
 	}
@@ -263,9 +226,10 @@ func printGrantRefusal(out io.Writer, v grantView, now time.Time) {
 	fmt.Fprintf(out, "  • %s\n", r.Text())
 }
 
-// walletTickets are the views a wallet paid for itself. An address can also
-// have tickets a grant paid for, as an agent key now or once: those are in no
-// pool of its own, so they don't hold it open and its counter leaves them out.
+// walletTickets are the views a wallet paid for itself. Its address can also
+// have tickets a grant paid for, when another host of the SDK used it as an
+// agent key: those are in no pool of its own, so they don't hold it open and its
+// counter leaves them out.
 func walletTickets(views []ticketView) []ticketView {
 	return slices.DeleteFunc(slices.Clone(views), func(v ticketView) bool { return v.rec.GrantID != 0 })
 }
