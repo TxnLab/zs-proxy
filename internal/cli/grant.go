@@ -219,13 +219,16 @@ func limitText(n uint64, limited, unlimited string) string {
 	return limited
 }
 
-// unixDate is an expiry on chain, which an owner may set past any calendar.
+const forever = "forever"
+
+// unixDate is an expiry on chain, which an owner may set past any calendar, to
+// follow "until".
 func unixDate(sec uint64) string {
 	const lastDate = 253_402_300_799 // 9999-12-31T23:59:59Z
 	if sec > lastDate {
-		return "forever"
+		return forever
 	}
-	return time.Unix(int64(sec), 0).UTC().Format(time.RFC3339)
+	return time.Unix(int64(sec), 0).UTC().Format("2006-01-02 15:04 UTC")
 }
 
 // grantWarnTimeout is how long startup waits to say what the grant lacks. A test

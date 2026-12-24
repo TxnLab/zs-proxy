@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,6 +45,26 @@ func TestConfigureSDK_PointsCollateralAtStateDir(t *testing.T) {
 	}
 	if err := tee.PersistCollateral(want); err != nil {
 		t.Errorf("the collateral cache does not persist at the state dir: %v", err)
+	}
+}
+
+// A one-off command prints its result with no SDK info lines through it, and the
+// proxy still logs what it loads before it has its configured logger.
+func TestInfoLogsAreTheProxys(t *testing.T) {
+	isolateWalletState(t)
+	feedStdin(t)
+	t.Setenv("TEST_PAYER_MNEMONIC", "not a real mnemonic")
+	t.Cleanup(func() { slog.SetLogLoggerLevel(slog.LevelInfo) })
+	logsInfo := func() bool { return slog.Default().Enabled(t.Context(), slog.LevelInfo) }
+
+	configureSDK()
+	if logsInfo() {
+		t.Error("a one-off command logs at info")
+	}
+	cmd, _ := bootstrapCmd()
+	// Fails on the bogus phrase, before it serves.
+	if err := (&proxyFlags{}).serveWithContext(cmd, t.Context(), false, nil); err == nil || !logsInfo() {
+		t.Errorf("the proxy started with info logs %t: %v", logsInfo(), err)
 	}
 }
 

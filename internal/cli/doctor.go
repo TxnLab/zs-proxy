@@ -50,7 +50,7 @@ var solanaDoctorHints = map[string]map[zs.DoctorStatus]string{
 var grantDoctorHints = map[string]map[zs.DoctorStatus]string{
 	"algo":  {zs.DoctorWarn: "set zs.fee_payer_addr to another loaded key that holds ALGO"},
 	"sol":   {zs.DoctorWarn: "set zs.fee_payer_addr to another loaded key that holds SOL"},
-	"grant": {zs.DoctorFail: "only the grant's owner can change that; the agent key to list on it is `zs-proxy wallet address`"},
+	"grant": {zs.DoctorFail: "only the grant's owner can change that; the agent key to add to it is `zs-proxy wallet address`"},
 }
 
 // hintFor is the check's hint, or none when the check failed on a read: the

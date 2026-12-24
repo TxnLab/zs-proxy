@@ -341,24 +341,25 @@ zs-proxy proxy start
   Its money goes back to the grant either way.
 - **An agent can make its own key instead,** so that no one else ever holds it. Set its phrase in
   any `*_MNEMONIC` variable and the grant in `PROXY_ZS_GRANT_ID` (a number on Algorand, an address
-  on Solana), and send the owner the address `zs-proxy wallet address` prints, to list on the grant.
+  on Solana), and send the owner the address `zs-proxy wallet address` prints, to add to the grant.
 
 ### Making a grant
 
-You own the grants your wallet makes. Make one, then list a key on it for each agent:
+You own the grants your wallet makes. Make one, then add a key to it for each agent:
 
 ```sh
 zs-proxy grant create --usdc 20 --expires 30d        # prints the grant's id, such as 42
 zs-proxy grant key add 42 --generate --daily-limit 2 # makes an agent's key and prints its grant token
-zs-proxy grant key add 42 <address>                  # or lists a key the agent made itself
-zs-proxy grant show 42                               # what it holds, and what each key has spent
+zs-proxy grant key add 42 <address>                  # or adds a key the agent made itself
+zs-proxy grant key list 42                           # its keys, their limits and what each has spent
+zs-proxy grant show 42                               # the same, and what the grant holds
 ```
 
 The grant token is shown once and stored nowhere, so put it in the CI's secrets right away, as
 `ZS_GRANT_TOKEN`. A key with no limits can spend everything the
 grant holds: `--ticket-limit`, `--daily-limit`, `--total-limit`, `--max-open` and `--expires` set
 them, and `grant key update` changes them later. A key stops when the grant did at the time you
-listed it, so after you extend the grant, extend its keys too.
+added it, so after you extend the grant, extend its keys too.
 
 The grant also holds a small deposit of ALGO or SOL, which stores its open tickets (`--slots`, 10
 by default) and comes back when it closes.
@@ -406,7 +407,7 @@ zs-proxy tickets get <ticket-id> | recover [ticket-id] # inspect / resolve one t
 
 # spending grants, for agents that pay from this wallet's USDC
 zs-proxy grant create | list | show | fund | update    # make and manage grants
-zs-proxy grant key add | update | revoke | delete      # the agent keys on a grant, and their limits
+zs-proxy grant key add | list | update | revoke | delete  # the agent keys on a grant, and their limits
 zs-proxy grant withdraw | revoke | recover | close     # take the money back
 
 # inspection

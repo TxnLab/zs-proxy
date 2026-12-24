@@ -48,7 +48,12 @@ func Execute() {
 // The TEE collateral cache persists under the state directory, not the
 // cache directory, so a cache sweep cannot discard what a restart during an
 // Intel PCS outage needs. Without a state directory it stays in memory.
+//
+// A command that isn't the proxy prints its own result, so the SDK's info lines,
+// such as each key it loads, would only break that up. serveWithContext wants
+// them.
 func configureSDK() {
+	slog.SetLogLoggerLevel(slog.LevelWarn)
 	dir, err := paths.StateDir()
 	if err != nil {
 		slog.Debug("no state directory, TEE collateral cache will not persist", slog.Any("err", err))
@@ -200,6 +205,7 @@ func (f *proxyFlags) serve(cmd *cobra.Command) error {
 // installing user, so that user's wallet is visible to it). logTo redirects the
 // process logger off stderr (the Windows SCM service passes a logfile; nil ⇒ stderr).
 func (f *proxyFlags) serveWithContext(cmd *cobra.Command, ctx context.Context, allowBootstrap bool, logTo io.Writer) error {
+	slog.SetLogLoggerLevel(slog.LevelInfo) // until app.Run sets the configured logger
 	cfg, err := f.resolveConfig()
 	if err != nil {
 		return err

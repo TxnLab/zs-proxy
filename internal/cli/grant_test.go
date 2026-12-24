@@ -116,7 +116,7 @@ func TestOwnFundsCommandsRefuseOnAGrant(t *testing.T) {
 		{"fund"}, {"slots"}, {"slots", "5"}, {"withdraw", "1"}, {"close-deposit"}, {"wallet", "opt-in"},
 		{"grant", "create", "--usdc", "1"}, {"grant", "list"}, {"grant", "show", "1"}, {"grant", "fund", "1", "--usdc", "1"},
 		{"grant", "update", "1", "--expires", "1d"}, {"grant", "withdraw", "1", "--usdc", "1"}, {"grant", "revoke", "1"},
-		{"grant", "close", "1"}, {"grant", "tickets", "1"}, {"grant", "recover", "1", "--all"}, {"grant", "key", "add", "1", "--generate"},
+		{"grant", "close", "1"}, {"grant", "tickets", "1"}, {"grant", "recover", "1", "--all"}, {"grant", "key", "add", "1", "--generate"}, {"grant", "key", "list", "1"},
 		{"grant", "key", "update", "1", "A", "--expires", "1d"}, {"grant", "key", "revoke", "1", "A"}, {"grant", "key", "delete", "1", "A"},
 	} {
 		for _, rail := range []struct{ network, id string }{
@@ -176,7 +176,7 @@ func TestPrintGrant(t *testing.T) {
 		"grant:    42 — holds 12.500000 USDC and backs 7 more ticket(s)",
 		"today:    0.300000 USDC of 1.000000 USDC spent by all its keys",
 		"key:      4.000000 USDC of 20.000000 USDC spent, 3 of 10 ticket(s) open",
-		"limits:   0.100000 USDC a ticket, 0.500000 USDC a day (0.200000 USDC used), until 2030-03-17T17:46:40Z",
+		"limits:   0.100000 USDC a ticket, 0.500000 USDC a day (0.200000 USDC used), until 2030-03-17 17:46 UTC",
 		"ready:    yes",
 		"",
 	}, "\n")

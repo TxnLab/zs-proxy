@@ -33,7 +33,7 @@ import (
 )
 
 // `zs-proxy grant`, the owner's side of a spending grant: this wallet makes and
-// funds grants and lists the agent keys that spend from them. zs.GrantOwner
+// funds grants and adds the agent keys that spend from them. zs.GrantOwner
 // checks and sends each call on either rail. These commands read what the owner
 // typed, say what will move before it does, and name the step that comes next.
 
@@ -42,19 +42,20 @@ func newGrantCmd() *cobra.Command {
 		Use:   "grant",
 		Short: "Make spending grants, which let agents pay from this wallet's USDC",
 		Long: "A spending grant is USDC this wallet sets aside for other keys to spend: a CI\n" +
-			"job's, a server's, any agent's. Each key you list on it has its own limits, and\n" +
+			"job's, a server's, any agent's. Each key you add to it has its own limits, and\n" +
 			"needs no money of its own. You can revoke one key at any time, or the whole\n" +
 			"grant, which returns what wasn't spent to this wallet.\n\n" +
-			"  zs-proxy grant create --usdc 20 --expires 30d\n" +
-			"  zs-proxy grant key add 42 --generate --daily-limit 2\n\n" +
+			"  zs-proxy grant create --usdc 20 --expires 30d          make a grant\n" +
+			"  zs-proxy grant key add 42 --generate --daily-limit 2   make an agent's key on it\n" +
+			"  zs-proxy grant key list 42                             see what each key has spent\n\n" +
 			"The second prints a grant token, one string that is all the agent needs: it\n" +
 			"runs zs-proxy with the token in ZS_GRANT_TOKEN.",
 	}
 	key := &cobra.Command{
 		Use:   "key",
-		Short: "List, change and remove the agent keys on a grant",
+		Short: "Add, list, change and remove a grant's agent keys",
 	}
-	key.AddCommand(newGrantKeyAddCmd(), newGrantKeyUpdateCmd(), newGrantKeyRevokeCmd(), newGrantKeyDeleteCmd())
+	key.AddCommand(newGrantKeyAddCmd(), newGrantKeyListCmd(), newGrantKeyUpdateCmd(), newGrantKeyRevokeCmd(), newGrantKeyDeleteCmd())
 	cmd.AddCommand(newGrantCreateCmd(), newGrantListCmd(), newGrantShowCmd(), newGrantFundCmd(), newGrantUpdateCmd(),
 		newGrantWithdrawCmd(), newGrantRevokeCmd(), newGrantCloseCmd(), newGrantTicketsCmd(), newGrantRecoverCmd(), key)
 	return cmd
@@ -167,6 +168,17 @@ func openSolanaGrants(ctx context.Context, e *solanaEnv, sign bool) (*grantOwner
 }
 
 func (e *grantOwnerEnv) usdc(v uint64) string { return tokenUnits(v, e.decimals, "USDC") }
+
+// money is what moves, leaving out a coin there is none of.
+func (e *grantOwnerEnv) money(usdc, coin uint64) string {
+	switch {
+	case coin == 0:
+		return e.usdc(usdc)
+	case usdc == 0:
+		return e.coin(coin)
+	}
+	return e.usdc(usdc) + " and " + e.coin(coin)
+}
 
 // covers refuses to send what the wallet doesn't hold, which either chain would
 // refuse in its own words. The fee comes on top, so coin has to leave some.
@@ -385,7 +397,32 @@ func operatorsText(ids [grant.MaxOperators]uint64) string {
 	return strings.Join(out, ", ")
 }
 
-func (e *grantOwnerEnv) limit(v uint64) string { return limitText(v, e.usdc(v), "any amount") }
+func (e *grantOwnerEnv) limit(v uint64) string { return limitText(v, e.usdc(v), noLimit) }
+
+// expiresText is unixDate where it stands alone, in the word --expires takes.
+func expiresText(sec uint64) string {
+	if s := unixDate(sec); s != forever {
+		return s
+	}
+	return "never"
+}
+
+// fact is one labelled line under what a command shows or did.
+type fact struct{ label, value string }
+
+func printFacts(out io.Writer, facts ...fact) {
+	for _, f := range facts {
+		fmt.Fprintf(out, "  %-14s%s\n", f.label+":", f.value)
+	}
+}
+
+// done says what a call that landed did. Its transaction id has a line and a
+// label of its own: on Algorand one reads like an address.
+func done(out io.Writer, txid, what string, facts ...fact) {
+	fmt.Fprintf(out, "✔ %s\n", what)
+	printFacts(out, facts...)
+	printFacts(out, fact{"transaction", txid})
+}
 
 // termsText is what a grant pays, to follow "a grant paying".
 func (e *grantOwnerEnv) termsText(t grant.Terms) string {
@@ -398,7 +435,7 @@ func (e *grantOwnerEnv) termsText(t grant.Terms) string {
 
 // spentOf is an amount against its limit.
 func (e *grantOwnerEnv) spentOf(spent, limit uint64) string {
-	return e.usdc(spent) + limitText(limit, " of "+e.usdc(limit), "")
+	return e.usdc(spent) + limitText(limit, " of "+e.usdc(limit), ", no limit")
 }
 
 func (e *grantOwnerEnv) printList(out io.Writer, gs []zs.OwnedGrant, now time.Time) error {
@@ -411,39 +448,62 @@ func (e *grantOwnerEnv) printList(out io.Writer, gs []zs.OwnedGrant, now time.Ti
 	for i := range gs {
 		g := &gs[i]
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%s\n", g.ID, recordState(g.Active, g.ExpiresAt, now),
-			e.usdc(g.Balance), len(g.Keys), g.OpenTickets, unixDate(g.ExpiresAt))
+			e.usdc(g.Balance), len(g.Keys), g.OpenTickets, expiresText(g.ExpiresAt))
 	}
 	return tw.Flush()
 }
 
-func (e *grantOwnerEnv) printGrant(out io.Writer, g *zs.OwnedGrant, now time.Time) error {
-	sec := uint64(now.Unix())
-	fmt.Fprintf(out, "grant:      %s (%s)\n", g.ID, recordState(g.Active, g.ExpiresAt, now))
-	fmt.Fprintf(out, "balance:    %s\n", e.usdc(g.Balance))
-	fmt.Fprintf(out, "tickets:    %d open, and storage for %d more (%s)\n", g.OpenTickets, g.FreeSlots, e.coin(g.FreeDeposit))
-	fmt.Fprintf(out, "today:      %s spent\n", e.spentOf(g.SpentToday(sec), g.DailyLimit))
-	fmt.Fprintf(out, "operators:  %s\n", operatorsText(g.Operators))
-	fmt.Fprintf(out, "expires:    %s\n", unixDate(g.ExpiresAt))
-	if len(g.Keys) == 0 {
-		fmt.Fprintf(out, "keys:       none — `zs-proxy grant key add %s` lists one\n", g.ID)
-		return nil
-	}
+func (e *grantOwnerEnv) printGrant(out io.Writer, g *zs.OwnedGrant, now time.Time) {
+	fmt.Fprintf(out, "spending grant %s (%s)\n", g.ID, recordState(g.Active, g.ExpiresAt, now))
+	printFacts(out,
+		fact{"balance", e.usdc(g.Balance)},
+		fact{"spent today", e.spentOf(g.SpentToday(uint64(now.Unix())), g.DailyLimit)},
+		fact{"open tickets", fmt.Sprintf("%d, and storage for %d more (%s)", g.OpenTickets, g.FreeSlots, e.coin(g.FreeDeposit))},
+		fact{"operators", operatorsText(g.Operators)},
+		fact{"expires", expiresText(g.ExpiresAt)},
+	)
 	fmt.Fprintln(out)
-	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT KEY\tSTATE\tSPENT\tTODAY\tPER TICKET\tOPEN\tEXPIRES")
+	e.printKeys(out, g, now)
+}
+
+// printKeys is a block for each key, not a row: an address alone is most of a
+// terminal's width, and has to be there whole to be copied into the commands
+// that take one.
+func (e *grantOwnerEnv) printKeys(out io.Writer, g *zs.OwnedGrant, now time.Time) {
+	if len(g.Keys) == 0 {
+		fmt.Fprintf(out, "no agent keys on spending grant %s — `zs-proxy grant key add %s --generate` makes one\n", g.ID, g.ID)
+		return
+	}
+	fmt.Fprintf(out, "%d agent key%s on spending grant %s\n", len(g.Keys), pluralS(len(g.Keys)), g.ID)
 	for i := range g.Keys {
 		k := &g.Keys[i]
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d%s\t%s\n", k.Agent, recordState(k.Active, k.ExpiresAt, now),
-			e.spentOf(k.TotalSpent, k.TotalLimit), e.spentOf(k.SpentToday(sec), k.DailyLimit), e.limit(k.MaxPerTicket),
-			k.OpenTickets, limitText(k.MaxOpenTickets, fmt.Sprintf(" of %d", k.MaxOpenTickets), ""), unixDate(k.ExpiresAt))
+		fmt.Fprintf(out, "\n%s (%s)\n", k.Agent, recordState(k.Active, k.ExpiresAt, now))
+		printFacts(out,
+			fact{"spent today", e.spentOf(k.SpentToday(uint64(now.Unix())), k.DailyLimit)},
+			fact{"spent in all", e.spentOf(k.TotalSpent, k.TotalLimit)},
+			fact{"ticket limit", e.limit(k.MaxPerTicket)},
+			fact{"open tickets", fmt.Sprintf("%d%s", k.OpenTickets, limitText(k.MaxOpenTickets, fmt.Sprintf(" of %d", k.MaxOpenTickets), ", no limit"))},
+			fact{"expires", expiresText(k.ExpiresAt)},
+		)
 	}
-	return tw.Flush()
 }
 
-func (e *grantOwnerEnv) limitsLine(l grant.Limits) string {
-	return fmt.Sprintf("limits: %s per ticket, %s a day, %s in total, %s open at once, until %s",
-		e.limit(l.MaxPerTicket), e.limit(l.DailyLimit), e.limit(l.TotalLimit),
-		limitText(l.MaxOpenTickets, fmt.Sprintf("%d ticket(s)", l.MaxOpenTickets), "any number of tickets"), unixDate(l.ExpiresAt))
+func pluralS(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// limitFacts are a key's limits, each under its flag's name.
+func (e *grantOwnerEnv) limitFacts(l grant.Limits) []fact {
+	return []fact{
+		{"ticket limit", e.limit(l.MaxPerTicket)},
+		{"daily limit", e.limit(l.DailyLimit)},
+		{"total limit", e.limit(l.TotalLimit)},
+		{"max open", limitText(l.MaxOpenTickets, fmt.Sprintf("%d at once", l.MaxOpenTickets), noLimit)},
+		{"expires", expiresText(l.ExpiresAt)},
+	}
 }
 
 // ---- commands on a grant ---------------------------------------------------
@@ -537,8 +597,8 @@ func newGrantCreateCmd() *cobra.Command {
 		if err != nil {
 			return sentError(txid, err, settled+"look for the grant in `zs-proxy grant list` before you run this again, which would make another")
 		}
-		fmt.Fprintf(out, "✔ created spending grant %s (%s)\n", id, txid)
-		fmt.Fprintf(out, "next: `zs-proxy grant key add %s --generate` makes a key for an agent and lists it\n", id)
+		done(out, txid, "created spending grant "+id)
+		fmt.Fprintf(out, "\nnext: `zs-proxy grant key add %s --generate` adds a key for an agent\n", id)
 		return nil
 	})
 	t.bind(cmd, "30d", noLimit, anyOperator)
@@ -565,7 +625,8 @@ func newGrantShowCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return e.printGrant(cmd.OutOrStdout(), g, time.Now())
+		e.printGrant(cmd.OutOrStdout(), g, time.Now())
+		return nil
 	})
 }
 
@@ -587,7 +648,11 @@ func newGrantFundCmd() *cobra.Command {
 			return err
 		}
 		deposit := slots * costs.Ticket
-		fmt.Fprintf(out, "adds %s, and %s of storage for %d more ticket(s), to spending grant %s\n", e.usdc(amount), e.coin(deposit), slots, args[0])
+		storage := ""
+		if slots > 0 {
+			storage = fmt.Sprintf(", the %s to store %d more open ticket%s", e.coin(deposit), slots, pluralS(int(slots)))
+		}
+		fmt.Fprintf(out, "adds %s to spending grant %s%s\n", e.money(amount, deposit), args[0], storage)
 		if err := e.covers(ctx, amount, deposit); err != nil {
 			return err
 		}
@@ -598,7 +663,7 @@ func newGrantFundCmd() *cobra.Command {
 		if err != nil {
 			return sentError(txid, err, movedMoney("add"))
 		}
-		fmt.Fprintf(out, "✔ funded spending grant %s (%s)\n", args[0], txid)
+		done(out, txid, "funded spending grant "+args[0])
 		return nil
 	})
 	cmd.Flags().StringVar(&usdc, "usdc", "", "the USDC to add")
@@ -624,8 +689,8 @@ func newGrantUpdateCmd() *cobra.Command {
 			return sentError(txid, err, lookFirst(args[0]))
 		}
 		out := cmd.OutOrStdout()
-		fmt.Fprintf(out, "✔ spending grant %s now pays %s (%s)\n", args[0], e.termsText(terms), txid)
-		// A key's expiry is its own, set from the grant's when it was listed.
+		done(out, txid, fmt.Sprintf("spending grant %s now pays %s", args[0], e.termsText(terms)))
+		// A key's expiry is its own, set from the grant's when it was added.
 		// Solana stores "never" as the largest int64.
 		until := min(terms.ExpiresAt, math.MaxInt64)
 		var sooner int
@@ -694,7 +759,7 @@ func newGrantWithdrawCmd() *cobra.Command {
 		if err != nil {
 			return sentError(txid, err, movedMoney("take out"))
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "✔ withdrew %s and %s from spending grant %s (%s)\n", e.usdc(amount), e.coin(deposit), args[0], txid)
+		done(cmd.OutOrStdout(), txid, fmt.Sprintf("withdrew %s from spending grant %s", e.money(amount, deposit), args[0]))
 		return nil
 	})
 	cmd.Flags().StringVar(&usdc, "usdc", "", `the USDC to take out, or "all"`)
@@ -719,7 +784,7 @@ func newGrantRevokeCmd() *cobra.Command {
 			if err != nil {
 				return sentError(txid, err, fmt.Sprintf("run `zs-proxy grant revoke %s` again: it finishes the job whether or not this went through", id))
 			}
-			fmt.Fprintf(out, "✔ revoked spending grant %s (%s)\n", id, txid)
+			done(out, txid, "revoked spending grant "+id)
 			// A ticket opened while the prompt waited changed what is left.
 			if g, err = e.Grant(ctx, id); err != nil {
 				return revokedNotEmptied(id, err)
@@ -735,7 +800,7 @@ func newGrantRevokeCmd() *cobra.Command {
 			if err != nil {
 				return revokedNotEmptied(id, err)
 			}
-			fmt.Fprintf(out, "✔ withdrew %s and %s (%s)\n", e.usdc(g.Balance), e.coin(g.FreeDeposit), txid)
+			done(out, txid, "withdrew "+e.money(g.Balance, g.FreeDeposit))
 		} else {
 			fmt.Fprintf(out, "spending grant %s is revoked and holds nothing more to withdraw\n", id)
 		}
@@ -784,7 +849,7 @@ func newGrantCloseCmd() *cobra.Command {
 		if err != nil {
 			return e.closeStopped(ctx, out, id, txid, err)
 		}
-		fmt.Fprintf(out, "✔ closed spending grant %s (%s)\n", id, txid)
+		done(out, txid, "closed spending grant "+id)
 		return nil
 	})
 	bindYes(cmd, &yes)
@@ -965,7 +1030,7 @@ func (e *grantOwnerEnv) recover(ctx context.Context, out io.Writer, id, only str
 			fmt.Fprintf(out, "✘ %s  %s failed: %v\n", t.ID, t.Verdict, err)
 			continue
 		}
-		fmt.Fprintf(out, "✔ %s  %s (%s)\n", t.ID, t.Verdict, txid)
+		done(out, txid, fmt.Sprintf("%s  %s", t.ID, t.Verdict))
 	}
 	switch {
 	case ending == 0:
@@ -987,7 +1052,7 @@ func newGrantKeyAddCmd() *cobra.Command {
 	)
 	args := needing(cobra.RangeArgs(1, 2), func(a []string) bool { return generate != (len(a) == 2) },
 		"pass the agent's address (`zs-proxy wallet address` on its machine), or --generate to make a key for it")
-	cmd := grantCmd("add <grant> [agent-address]", "List an agent key on a grant, with its own limits", args, true, func(cmd *cobra.Command, e *grantOwnerEnv, args []string) error {
+	cmd := grantCmd("add <grant> [agent-address]", "Add an agent key to a grant, with its own limits", args, true, func(cmd *cobra.Command, e *grantOwnerEnv, args []string) error {
 		ctx, out, id := cmd.Context(), cmd.OutOrStdout(), args[0]
 		g, err := e.Grant(ctx, id)
 		if err != nil {
@@ -1011,35 +1076,47 @@ func newGrantKeyAddCmd() *cobra.Command {
 				return fmt.Errorf("make a grant token: %w", err)
 			}
 			agent = tok.Address()
-			// Before the listing is sent: it can land and this process never
+			// Before the key is added: that can land and this process never
 			// learn it, and nothing else holds the key.
-			fmt.Fprintf(out, "a new agent key, %s\n", agent)
-			fmt.Fprintf(out, "Give the agent this grant token. It is shown once and kept nowhere, and whoever has it can spend from the grant:\n\n")
+			fmt.Fprintf(out, "The agent's grant token. Copy it now, since it isn't kept and can't be shown again:\n\n")
 			fmt.Fprintf(out, "%s\n\n", tok.Encode())
-			fmt.Fprintf(out, "The agent runs zs-proxy with it in %s and needs nothing else.\n", config.EnvGrantToken)
+			fmt.Fprintf(out, "Set it as %s where the agent runs. zs-proxy needs nothing else there.\n", config.EnvGrantToken)
 			if tok.NeedsEndpoint() {
 				fmt.Fprintf(out, "Its config also has to name this config's endpoint, since the network has no name.\n")
 			}
-			fmt.Fprintln(out)
+			fmt.Fprintf(out, "Keep it secret: whoever has it can spend from the grant.\n\n")
 		} else {
 			agent = args[1]
 		}
+		fmt.Fprintf(out, "→ adding the key to spending grant %s…\n", id)
 		txid, err := e.AddKey(ctx, id, agent, limits)
 		switch {
 		case err == nil:
 		case generate && txid == "":
-			return fmt.Errorf("%w\n  → the key above isn't on the grant, so throw it away", err)
+			return fmt.Errorf("%w\n  → the token above is no use, since its key isn't on the grant: throw it away", err)
 		default:
 			return sentError(txid, err, lookFirst(id))
 		}
-		fmt.Fprintf(out, "✔ listed agent key %s on spending grant %s (%s)\n", agent, id, txid)
-		fmt.Fprintf(out, "  %s\n", e.limitsLine(limits))
-		fmt.Fprintf(out, "  %s of storage, returned when the key is deleted\n", e.coin(costs.Key))
+		done(out, txid, "added an agent key to spending grant "+id, slices.Concat(
+			[]fact{{"agent key", agent}}, e.limitFacts(limits),
+			[]fact{{"storage", e.coin(costs.Key) + ", returned when you delete the key"}})...)
+		fmt.Fprintf(out, "\n`zs-proxy grant key list %s` shows the grant's keys and what each has spent\n", id)
 		return nil
 	})
 	l.bind(cmd, " (default: the grant's expiry as it is now)", noLimit, strconv.Itoa(zs.DefaultDepositSlots))
 	cmd.Flags().BoolVar(&generate, "generate", false, "make a new key for the agent and print its grant token once")
 	return cmd
+}
+
+func newGrantKeyListCmd() *cobra.Command {
+	return grantCmd("list <grant>", "List a grant's agent keys, their limits and what each has spent", cobra.ExactArgs(1), false, func(cmd *cobra.Command, e *grantOwnerEnv, args []string) error {
+		g, err := e.Grant(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		e.printKeys(cmd.OutOrStdout(), g, time.Now())
+		return nil
+	})
 }
 
 func newGrantKeyUpdateCmd() *cobra.Command {
@@ -1053,7 +1130,7 @@ func newGrantKeyUpdateCmd() *cobra.Command {
 		}
 		k := g.Key(args[1])
 		if k == nil {
-			return fmt.Errorf("spending grant %s doesn't list %s", args[0], args[1])
+			return fmt.Errorf("spending grant %s has no agent key %s\n  → `zs-proxy grant key list %s` shows the ones it has", args[0], args[1], args[0])
 		}
 		limits := grant.Limits{ExpiresAt: k.ExpiresAt, MaxPerTicket: k.MaxPerTicket, DailyLimit: k.DailyLimit, TotalLimit: k.TotalLimit, MaxOpenTickets: k.MaxOpenTickets}
 		if err := l.apply(e, &limits); err != nil {
@@ -1063,7 +1140,7 @@ func newGrantKeyUpdateCmd() *cobra.Command {
 		if err != nil {
 			return sentError(txid, err, lookFirst(args[0]))
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "✔ updated agent key %s (%s)\n  %s\n", args[1], txid, e.limitsLine(limits))
+		done(cmd.OutOrStdout(), txid, "updated agent key "+args[1], e.limitFacts(limits)...)
 		return nil
 	})
 	l.bind(cmd, "", "", "")
@@ -1080,7 +1157,7 @@ func newGrantKeyRevokeCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "agent key %s was already revoked\n", args[1])
 			return nil
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "✔ revoked agent key %s (%s)\n", args[1], txid)
+		done(cmd.OutOrStdout(), txid, "revoked agent key "+args[1])
 		return nil
 	})
 }
@@ -1091,7 +1168,7 @@ func newGrantKeyDeleteCmd() *cobra.Command {
 		if err != nil {
 			return openTicketsHint(args[0], sentError(txid, err, lookFirst(args[0])))
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "✔ deleted agent key %s (%s)\n", args[1], txid)
+		done(cmd.OutOrStdout(), txid, "deleted agent key "+args[1])
 		return nil
 	})
 }

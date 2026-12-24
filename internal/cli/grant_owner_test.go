@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -144,8 +145,8 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 
 	until := time.Date(2099, 1, 31, 0, 0, 0, 0, time.UTC).Unix()
 	out, sent = run("create", "--usdc", "20.5", "--slots", "3", "--daily-limit", "5", "--operators", "3, 7", "--expires", "2099-01-31", "--yes")
-	wantOutput(t, out, []string{"a grant of 20.500000 USDC, paying at most 5.000000 USDC a day, at operators 3, 7, until 2099-01-31T00:00:00Z\n",
-		"0.083700 ALGO for the grant and 0.345900 ALGO for 3 ticket(s)", "✔ created spending grant 42", "zs-proxy grant key add 42"}, nil)
+	wantOutput(t, out, []string{"a grant of 20.500000 USDC, paying at most 5.000000 USDC a day, at operators 3, 7, until 2099-01-31 00:00 UTC\n",
+		"0.083700 ALGO for the grant and 0.345900 ALGO for 3 ticket(s)", "✔ created spending grant 42\n  transaction:  ", "zs-proxy grant key add 42"}, nil)
 	wantCalls(t, sent, "pay 429600", "usdc 20500000", fmt.Sprintf("createGrant %d 5000000 3,7,0,0,0,0,0,0", until))
 
 	// What isn't said: 30 days, ten tickets, no daily limit, any operator.
@@ -173,14 +174,37 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	refused("--daily-limit is empty", "create", "--usdc", "1", "--daily-limit", "")
 
 	until42 := put(0)
+	sec, err := strconv.ParseInt(until42, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until42Text := time.Unix(sec, 0).UTC().Format("2006-01-02 15:04 UTC")
 	out, _ = run("list")
 	wantOutput(t, out, []string{"42 ", "active", "0.900000 USDC"}, nil)
 	out, _ = run("show", "42")
-	wantOutput(t, out, []string{"grant:      42 (active)", "0 open, and storage for 1 more (0.115300 ALGO)", "0.000000 USDC of 5.000000 USDC spent",
-		"operators:  any", agent, "0.004000 USDC of 2.000000 USDC", "0 of 5"}, nil)
+	keys := "1 agent key on spending grant 42\n\n" + agent + " (active)\n" +
+		"  spent today:  0.000000 USDC of 1.000000 USDC\n" +
+		"  spent in all: 0.004000 USDC of 2.000000 USDC\n" +
+		"  ticket limit: 0.100000 USDC\n" +
+		"  open tickets: 0 of 5\n" +
+		"  expires:      " + until42Text + "\n"
+	if want := "spending grant 42 (active)\n" +
+		"  balance:      0.900000 USDC\n" +
+		"  spent today:  0.000000 USDC of 5.000000 USDC\n" +
+		"  open tickets: 0, and storage for 1 more (0.115300 ALGO)\n" +
+		"  operators:    any\n" +
+		"  expires:      " + until42Text + "\n\n" + keys; out != want {
+		t.Errorf("show:\n%s\nwant:\n%s", out, want)
+	}
+	if out, _ = run("key", "list", "42"); out != keys {
+		t.Errorf("key list:\n%s\nwant:\n%s", out, keys)
+	}
 
-	_, sent = run("fund", "42", "--usdc", "1.5", "--slots", "2")
+	out, sent = run("fund", "42", "--usdc", "1.5", "--slots", "2")
 	wantCalls(t, sent, "pay 230600", "usdc 1500000", "fundGrant 42")
+	wantOutput(t, out, []string{"adds 1.500000 USDC and 0.230600 ALGO to spending grant 42, the 0.230600 ALGO to store 2 more open tickets\n", "✔ funded spending grant 42\n  transaction:  "}, nil)
+	out, _ = run("fund", "42", "--usdc", "1.5")
+	wantOutput(t, out, []string{"adds 1.500000 USDC to spending grant 42\n"}, []string{"ALGO"})
 	refused("say what to add", "fund", "42")
 	refused("holds 50.000000 USDC", "fund", "42", "--usdc", "51")
 	refused("4.800000 ALGO to spare, and this needs 4.842600 ALGO", "fund", "42", "--slots", "42")
@@ -202,8 +226,9 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	wantCalls(t, sent, "withdrawGrant 42 250000 0")
 	_, sent = run("withdraw", "42", "--usdc", "all", "--slots", "all")
 	wantCalls(t, sent, "withdrawGrant 42 900000 115300")
-	_, sent = run("withdraw", "42", "--slots", "1")
+	out, sent = run("withdraw", "42", "--slots", "1")
 	wantCalls(t, sent, "withdrawGrant 42 0 115300")
+	wantOutput(t, out, []string{"✔ withdrew 0.115300 ALGO from spending grant 42\n"}, []string{"USDC"})
 	deposit := a.boxes[string(escrow.GrantBoxKey(42))][41:]
 	copy(deposit, be(3*115_300))
 	_, sent = run("withdraw", "42", "--slots", "2")
@@ -215,7 +240,15 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	other := crypto.GenerateAccount().Address.String()
 	out, sent = run("key", "add", "42", other, "--ticket-limit", "0.1", "--daily-limit", "2")
 	wantCalls(t, sent, "pay 61300", "addGrantKey 42 "+other+" "+until42+" 100000 2000000 "+noMax+" 10")
-	wantOutput(t, out, []string{"✔ listed agent key " + other, "0.100000 USDC per ticket, 2.000000 USDC a day, any amount in total, 10 ticket(s) open at once"}, []string{"zsg1:"})
+	wantOutput(t, out, []string{"✔ added an agent key to spending grant 42\n" +
+		"  agent key:    " + other + "\n" +
+		"  ticket limit: 0.100000 USDC\n" +
+		"  daily limit:  2.000000 USDC\n" +
+		"  total limit:  none\n" +
+		"  max open:     10 at once\n" +
+		"  expires:      " + until42Text + "\n" +
+		"  storage:      0.061300 ALGO, returned when you delete the key\n" +
+		"  transaction:  ", "`zs-proxy grant key list 42`"}, []string{"zsg1:"})
 	_, sent = run("key", "add", "42", other, "--expires", "2099-01-31", "--max-open", "none")
 	wantCalls(t, sent, "pay 61300", fmt.Sprintf("addGrantKey 42 %s %d %s %s %s %s", other, until, noMax, noMax, noMax, noMax))
 	refused("already lists", "key", "add", "42", agent)
@@ -225,7 +258,7 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 
 	out, sent = run("key", "add", "42", "--generate")
 	made := printedToken(t, out).Address()
-	wantOutput(t, out, []string{"in ZS_GRANT_TOKEN and needs nothing else"}, []string{"MNEMONIC", "GRANT_ID"})
+	wantOutput(t, out, []string{"Set it as ZS_GRANT_TOKEN", "  agent key:    " + made}, []string{"MNEMONIC", "GRANT_ID"})
 	wantCalls(t, sent, "pay 61300", "addGrantKey 42 "+made+" "+until42+" "+noMax+" "+noMax+" "+noMax+" 10")
 	if m, _ := wallet.DefaultMetadata(); m.Address != meta.Address {
 		t.Error("the agent's key replaced the wallet")
@@ -235,7 +268,7 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	wantCalls(t, sent, "updateGrantKey 42 "+agent+" "+until42+" 100000 1000000 2000000 2")
 	_, sent = run("key", "update", "42", agent, "--expires", "2099-01-31")
 	wantCalls(t, sent, fmt.Sprintf("updateGrantKey 42 %s %d 100000 1000000 2000000 5", agent, until))
-	refused("doesn't list", "key", "update", "42", other, "--max-open", "2")
+	refused("has no agent key "+other+"\n  → `zs-proxy grant key list 42`", "key", "update", "42", other, "--max-open", "2")
 	refused("say what to change", "key", "update", "42", agent)
 	_, sent = run("key", "revoke", "42", agent)
 	wantCalls(t, sent, "revokeGrantKey 42 "+agent)
@@ -729,7 +762,9 @@ func TestGrantKeyAdd_ShowsTheKeyFirst(t *testing.T) {
 	if err := root.ExecuteContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	wantOutput(t, atSend, []string{"a new agent key, " + printedToken(t, atSend).Address()}, []string{"✔"})
+	made := printedToken(t, atSend).Address()
+	wantOutput(t, atSend, nil, []string{"✔"})
+	wantOutput(t, out.String(), []string{"  agent key:    " + made}, nil)
 	a.takeSent()
 
 	// The agent's own address isn't a key this command made.
@@ -738,7 +773,7 @@ func TestGrantKeyAdd_ShowsTheKeyFirst(t *testing.T) {
 	}
 	// One that was never listed is no use to anyone.
 	a.grant[grantStatusAt] = statusRevoked
-	if _, sent, err := a.run(t, "key add 42 --generate"); err == nil || !strings.Contains(err.Error(), "isn't on the grant, so throw it away") || len(sent) != 0 {
+	if _, sent, err := a.run(t, "key add 42 --generate"); err == nil || !strings.Contains(err.Error(), "its key isn't on the grant: throw it away") || len(sent) != 0 {
 		t.Errorf("a key for a revoked grant: %v", err)
 	}
 }
@@ -822,7 +857,7 @@ func TestGrantOwnerCommands_Solana(t *testing.T) {
 	}
 
 	out, sent := run("list")
-	wantOutput(t, out, []string{id.String(), "0.900000 USDC", "forever"}, nil)
+	wantOutput(t, out, []string{id.String(), "0.900000 USDC", "never"}, nil)
 	wantCalls(t, sent)
 	out, _ = run("show", id.String())
 	wantOutput(t, out, []string{"storage for 1 more", agent.String(), "0 of 5"}, nil)
@@ -837,7 +872,7 @@ func TestGrantOwnerCommands_Solana(t *testing.T) {
 
 	out, sent = run("key", "add", id.String(), "--generate", "--total-limit", "5")
 	wantCalls(t, sent, "add_grant_key")
-	if tok := printedToken(t, out); tok.GrantID() != id.String() || !strings.Contains(out, "listed agent key "+tok.Address()) {
+	if tok := printedToken(t, out); tok.GrantID() != id.String() || !strings.Contains(out, "agent key:    "+tok.Address()+"\n") {
 		t.Errorf("the token is %s's, on grant %s:\n%s", tok.Address(), tok.GrantID(), out)
 	}
 	_, sent = run("key", "update", id.String(), agent.String(), "--expires", "12h")

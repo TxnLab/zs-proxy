@@ -239,6 +239,7 @@ zs-proxy grant close <grant> [-y]                        # delete it and its key
 zs-proxy grant tickets <grant>                           # its open tickets and what can end each
 zs-proxy grant recover <grant> [<id> | --all] [--dry-run]
 zs-proxy grant key add <grant> <address> | --generate [--ticket-limit] [--daily-limit] [--total-limit] [--max-open] [--expires]
+zs-proxy grant key list <grant>                          # each key's limits and spending, without the grant's own
 zs-proxy grant key update | revoke | delete <grant> <address>
 
 # connect AI tools to the running proxy
