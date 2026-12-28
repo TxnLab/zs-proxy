@@ -560,8 +560,6 @@ func bindYes(cmd *cobra.Command, yes *bool) {
 	cmd.Flags().BoolVarP(yes, "yes", "y", false, "skip the confirmation prompt")
 }
 
-var errAborted = errors.New("aborted")
-
 func newGrantCreateCmd() *cobra.Command {
 	var (
 		t     grantTermFlags
@@ -590,8 +588,8 @@ func newGrantCreateCmd() *cobra.Command {
 		if err := e.covers(ctx, amount, costs.Grant+deposit); err != nil {
 			return err
 		}
-		if !confirmYesNo(cmd, "Continue?", false, yes) {
-			return errAborted
+		if err := confirm(cmd, "Continue?", false, yes); err != nil {
+			return err
 		}
 		id, txid, err := e.Create(ctx, terms, amount, deposit)
 		if err != nil {
@@ -656,8 +654,8 @@ func newGrantFundCmd() *cobra.Command {
 		if err := e.covers(ctx, amount, deposit); err != nil {
 			return err
 		}
-		if !confirmYesNo(cmd, "Continue?", false, yes) {
-			return errAborted
+		if err := confirm(cmd, "Continue?", false, yes); err != nil {
+			return err
 		}
 		txid, err := e.Fund(ctx, args[0], amount, deposit)
 		if err != nil {
@@ -777,8 +775,8 @@ func newGrantRevokeCmd() *cobra.Command {
 		}
 		if g.Active {
 			fmt.Fprintf(out, "stops every key on spending grant %s for good, and returns %s and %s to this wallet\n", id, e.usdc(g.Balance), e.coin(g.FreeDeposit))
-			if !confirmYesNo(cmd, "Continue?", false, yes) {
-				return errAborted
+			if err := confirm(cmd, "Continue?", false, yes); err != nil {
+				return err
 			}
 			txid, err := e.Revoke(ctx, id)
 			if err != nil {
@@ -842,8 +840,8 @@ func newGrantCloseCmd() *cobra.Command {
 			}
 		}
 		fmt.Fprintf(out, "deletes spending grant %s and its %d key(s), and returns %s and all its storage to this wallet\n", id, len(g.Keys), e.usdc(g.Balance))
-		if !confirmYesNo(cmd, "Continue?", false, yes) {
-			return errAborted
+		if err := confirm(cmd, "Continue?", false, yes); err != nil {
+			return err
 		}
 		txid, err := e.Close(ctx, id)
 		if err != nil {

@@ -81,8 +81,8 @@ func runSolanaSlotsSet(ctx context.Context, cmd *cobra.Command, f *proxyFlags, e
 	d := decideSolanaSlots(current, want, ps, dryRun)
 	fmt.Fprintln(out, d.plan)
 	if d.needsConsent {
-		if !confirmYesNo(cmd, "Continue?", false, assumeYes) {
-			return errors.New("aborted")
+		if err := confirm(cmd, "Continue?", false, assumeYes); err != nil {
+			return err
 		}
 	}
 

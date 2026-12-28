@@ -6,6 +6,7 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -277,7 +278,7 @@ func selectTargets(cmd *cobra.Command, args []string, all, assumeYes bool, confi
 	for i, in := range detected {
 		names[i] = in.DisplayName()
 	}
-	if !confirmYesNo(cmd, fmt.Sprintf("\nConfigure %s?", strings.Join(names, ", ")), true, assumeYes) {
+	if err := confirm(cmd, fmt.Sprintf("\nConfigure %s?", strings.Join(names, ", ")), true, assumeYes); err != nil {
 		fmt.Fprintln(out, "Aborted.")
 		return nil, true, nil
 	}
@@ -420,12 +421,23 @@ func applyTargets(cmd *cobra.Command, targets []connect.Integration, ep connect.
 	return firstErr
 }
 
-// confirmYesNo asks a [Y/n] (default-yes) or [y/N] question, honoring assumeYes
-// and non-TTY (which take the default).
-func confirmYesNo(cmd *cobra.Command, prompt string, defaultYes, assumeYes bool) bool {
+var (
+	errAborted    = errors.New("aborted")
+	errNoTerminal = errors.New("this asks before it goes ahead, and there is no terminal to ask on, so nothing was changed\n" +
+		"  → pass --yes to go ahead without being asked")
+)
+
+// confirm asks a [Y/n] (defaultYes) or [y/N] question, and returns nil only if
+// the user agrees or passed --yes. With no terminal to ask on it refuses rather
+// than take either default: most of its callers move money, and a script that
+// means to says so with --yes.
+func confirm(cmd *cobra.Command, prompt string, defaultYes, assumeYes bool) error {
+	if assumeYes {
+		return nil
+	}
 	in, asks := promptInput()
-	if assumeYes || !asks {
-		return true
+	if !asks {
+		return errNoTerminal
 	}
 	suffix := " [y/N]: "
 	if defaultYes {
@@ -434,13 +446,13 @@ func confirmYesNo(cmd *cobra.Command, prompt string, defaultYes, assumeYes bool)
 	fmt.Fprint(cmd.OutOrStdout(), prompt+suffix)
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	ans := strings.ToLower(strings.TrimSpace(line))
-	if ans == "" {
-		return defaultYes
+	if ans == "y" || ans == "yes" || ans == "" && defaultYes {
+		return nil
 	}
-	return ans == "y" || ans == "yes"
+	return errAborted
 }
 
-// promptInput is where confirmYesNo reads an answer, and whether someone is
+// promptInput is where confirm reads an answer, and whether someone is
 // there to give one. A variable so a test can answer.
 var promptInput = func() (in io.Reader, asks bool) {
 	return os.Stdin, term.IsTerminal(int(os.Stdin.Fd()))

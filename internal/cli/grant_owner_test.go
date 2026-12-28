@@ -150,7 +150,7 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	wantCalls(t, sent, "pay 429600", "usdc 20500000", fmt.Sprintf("createGrant %d 5000000 3,7,0,0,0,0,0,0", until))
 
 	// What isn't said: 30 days, ten tickets, no daily limit, any operator.
-	_, sent = run("create", "--usdc", "1")
+	_, sent = run("create", "--usdc", "1", "--yes")
 	var expires int64
 	var rest string
 	if _, err := fmt.Sscanf(sent[2], "createGrant %d %s "+allOps, &expires, &rest); err != nil || rest != noMax {
@@ -165,7 +165,7 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	refused("holds 50.000000 USDC, and this needs 50.000001 USDC", "create", "--usdc", "50.000001")
 	refused("4.800000 ALGO to spare, and this needs 4.926300 ALGO", "create", "--usdc", "1", "--slots", "42")
 	refused("above the maximum of 100000", "create", "--usdc", "1", "--slots", "100001")
-	_, sent = run("create", "--usdc", "50", "--slots", "0")
+	_, sent = run("create", "--usdc", "50", "--slots", "0", "--yes")
 	wantCalls(t, sent[:2], "pay 83700", "usdc 50000000")
 	refused("has passed", "create", "--usdc", "1", "--expires", "2020-01-01")
 	refused("no such spending grant", "show", "42")
@@ -222,10 +222,10 @@ func TestGrantOwnerCommands_Algorand(t *testing.T) {
 	}
 	a.boxes[string(escrow.GrantKeyBoxKey(42, agentAcct.Address))] = limited
 
-	out, sent = run("fund", "42", "--usdc", "1.5", "--slots", "2")
+	out, sent = run("fund", "42", "--usdc", "1.5", "--slots", "2", "--yes")
 	wantCalls(t, sent, "pay 230600", "usdc 1500000", "fundGrant 42")
 	wantOutput(t, out, []string{"adds 1.500000 USDC and 0.230600 ALGO to spending grant 42, the 0.230600 ALGO to store 2 more open tickets\n", "✔ funded spending grant 42\n  transaction:  "}, nil)
-	out, _ = run("fund", "42", "--usdc", "1.5")
+	out, _ = run("fund", "42", "--usdc", "1.5", "--yes")
 	wantOutput(t, out, []string{"adds 1.500000 USDC to spending grant 42\n"}, []string{"ALGO"})
 	refused("say what to add", "fund", "42")
 	refused("holds 50.000000 USDC", "fund", "42", "--usdc", "51")
@@ -433,16 +433,16 @@ func TestGrantOwnerCommands_Unconfirmed(t *testing.T) {
 	const explorer = "wait two minutes, then look that transaction up in a block explorer. Run this again, which would "
 	a.unconfirmed = true
 	for _, tc := range []struct{ args, next string }{
-		{"create --usdc 1", "wait two minutes, then look for the grant in `zs-proxy grant list` before you run this again, which would make another"},
-		{"fund 42 --usdc 1", explorer + "add as much again, only if it isn't there or it failed"},
+		{"create --usdc 1 --yes", "wait two minutes, then look for the grant in `zs-proxy grant list` before you run this again, which would make another"},
+		{"fund 42 --usdc 1 --yes", explorer + "add as much again, only if it isn't there or it failed"},
 		{"withdraw 42 --usdc 0.1", explorer + "take out as much again, only if it isn't there or it failed"},
 		{"update 42 --daily-limit 1", look},
 		{"key add 42", look},
 		{"key update 42 " + agent + " --max-open 1", look},
 		{"key revoke 42 " + agent, "run this again"},
 		{"key delete 42 " + agent, look},
-		{"revoke 42", "run `zs-proxy grant revoke 42` again"},
-		{"close 42", "wait two minutes, then run `zs-proxy grant close 42` again. If it then finds no such grant, this one closed it"},
+		{"revoke 42 --yes", "run `zs-proxy grant revoke 42` again"},
+		{"close 42 --yes", "wait two minutes, then run `zs-proxy grant close 42` again. If it then finds no such grant, this one closed it"},
 	} {
 		out, err := runCLI(t, config, append([]string{"grant"}, strings.Fields(tc.args)...)...)
 		sent := a.takeSent()
@@ -459,7 +459,7 @@ func TestGrantOwnerCommands_Unconfirmed(t *testing.T) {
 	a.unconfirmed = false
 	var groups int
 	a.onSend = func() { groups++; a.unconfirmed = groups == 2 }
-	out, err := runCLI(t, config, "grant", "revoke", "42")
+	out, err := runCLI(t, config, "grant", "revoke", "42", "--yes")
 	if err == nil || !strings.Contains(err.Error(), "grant 42 is revoked, but its money wasn't seen to come back") || !strings.Contains(err.Error(), "`zs-proxy grant revoke 42` again") {
 		t.Errorf("revoke: %v", err)
 	}
@@ -468,7 +468,7 @@ func TestGrantOwnerCommands_Unconfirmed(t *testing.T) {
 
 	// The revoke lands, and what it left can't be read.
 	a.unconfirmed, a.onSend = false, func() { a.boxStatus = http.StatusForbidden }
-	_, sent, err := a.run(t, "revoke 42")
+	_, sent, err := a.run(t, "revoke 42 --yes")
 	if err == nil || !strings.Contains(err.Error(), "grant 42 is revoked, but its money wasn't seen to come back") {
 		t.Errorf("revoke, then no reads: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestGrantOwnerCommands_Unconfirmed(t *testing.T) {
 func TestGrantOwnerCommands_Refused(t *testing.T) {
 	g := newOwnedGrant(t)
 	g.refuse = func() string { return "overspend" }
-	for _, args := range []string{"create --usdc 1", "fund 42 --usdc 1", "withdraw 42 --usdc 0.1", "update 42 --daily-limit 1", "key revoke 42 " + g.agent, "close 42"} {
+	for _, args := range []string{"create --usdc 1 --yes", "fund 42 --usdc 1 --yes", "withdraw 42 --usdc 0.1", "update 42 --daily-limit 1", "key revoke 42 " + g.agent, "close 42 --yes"} {
 		if _, _, err := g.run(t, args); err == nil || !strings.Contains(err.Error(), "overspend") || strings.Contains(err.Error(), "→") {
 			t.Errorf("%s: %v; want algod's answer alone", args, err)
 		}
@@ -893,6 +893,70 @@ func TestGrantOwnerCommands_Declined(t *testing.T) {
 	}
 }
 
+// With no terminal to ask on, as in a script or with an answer piped in, a
+// command that asks before it moves money sends nothing and leaves the config
+// file alone: a slot count written there is one the next top-up pays for. --yes
+// is how a script goes ahead.
+func TestConfirm_NoTerminal(t *testing.T) {
+	real := promptInput
+	t.Cleanup(func() { promptInput = real })
+	// "y" is waiting there, and still isn't an answer from anyone.
+	promptInput = func() (io.Reader, bool) { return strings.NewReader("y\n"), false }
+
+	check := func(config, args string, sent func() int) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run := func(args ...string) (string, error) {
+			var out bytes.Buffer
+			root := newRootCmd()
+			root.SetOut(&out)
+			root.SetErr(io.Discard)
+			root.SetArgs(append(args, "--config", path))
+			err := root.ExecuteContext(t.Context())
+			return out.String(), err
+		}
+		out, err := run(strings.Fields(args)...)
+		if n := sent(); !errors.Is(err, errNoTerminal) || n != 0 {
+			t.Errorf("%s: %v after %d transactions; want a refusal that names --yes", args, err, n)
+		}
+		wantOutput(t, out, nil, []string{"Continue?", "✔"})
+		if left, err := os.ReadFile(path); err != nil || string(left) != config {
+			t.Errorf("%s was refused and left the config as %q, %v", args, left, err)
+		}
+		if out, err = run(append(strings.Fields(args), "--yes")...); err != nil {
+			t.Errorf("%s --yes: %v\n%s", args, err, out)
+		}
+		if sent() == 0 {
+			t.Errorf("%s --yes sent nothing", args)
+		}
+	}
+
+	g := newOwnedGrant(t)
+	for _, args := range []string{"grant create --usdc 1", "grant fund 42 --usdc 1", "slots 25", "slots 1", "grant revoke 42", "grant close 42"} {
+		check(g.config, args, func() int { return len(g.takeSent()) })
+	}
+	// Nothing to ask about: a revoked grant's leftovers only come back.
+	g.grant[grantStatusAt] = statusRevoked
+	if _, sent, err := g.run(t, "revoke 42"); err != nil || len(sent) != 1 {
+		t.Errorf("a grant revoked before: %v, sent %q", err, sent)
+	}
+
+	c, config := newFakeSolanaRPC(t)
+	meta, err := wallet.DefaultMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payer, err := solana.ParsePublicKey(meta.SolanaAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.accounts[payer] = solanaAccount{lamports: 1_000_000_000}
+	check(config, "slots 25", func() int { return len(c.takeSent()) })
+}
+
 func TestGrantOwnerCommands_Solana(t *testing.T) {
 	isolateWalletState(t)
 	generateWallet(t)
@@ -963,7 +1027,7 @@ func TestGrantOwnerCommands_Solana(t *testing.T) {
 	wantOutput(t, out, []string{"storage for 1 more", agent.String(), "0 of 5"}, nil)
 
 	slot := solanaRent(zsescrow.TicketSize)
-	out, sent = run("create", "--usdc", "20", "--slots", "1", "--expires", "never")
+	out, sent = run("create", "--usdc", "20", "--slots", "1", "--expires", "never", "--yes")
 	wantCalls(t, sent, "create_grant", "usdc 20000000", fmt.Sprintf("lamports %d", slot))
 	wantOutput(t, out, []string{"a grant of 20.000000 USDC", "until forever\n", " SOL for the grant", "✔ created spending grant "}, []string{"ALGO"})
 	if _, err := runCLI(t, config, "grant", "create", "--usdc", "50.000001"); err == nil || !strings.Contains(err.Error(), "holds 50.000000 USDC, and this needs 50.000001 USDC") || len(c.takeSent()) != 0 {
@@ -979,11 +1043,11 @@ func TestGrantOwnerCommands_Solana(t *testing.T) {
 	wantCalls(t, sent, "update_grant_key")
 	_, sent = run("key", "revoke", id.String(), agent.String())
 	wantCalls(t, sent, "revoke_grant_key")
-	_, sent = run("fund", id.String(), "--usdc", "1", "--slots", "2")
+	_, sent = run("fund", id.String(), "--usdc", "1", "--slots", "2", "--yes")
 	wantCalls(t, sent, "usdc 1000000", fmt.Sprintf("lamports %d", 2*slot))
-	_, sent = run("revoke", id.String())
+	_, sent = run("revoke", id.String(), "--yes")
 	wantCalls(t, sent, "revoke_grant", fmt.Sprintf("withdraw_grant 900000 %d", slot))
-	_, sent = run("close", id.String())
+	_, sent = run("close", id.String(), "--yes")
 	wantCalls(t, sent, "delete_grant_key", "close_grant")
 
 	// A ticket opened while the question waited refuses the close, before it is
@@ -1036,7 +1100,7 @@ func TestGrantOwnerCommands_Solana(t *testing.T) {
 
 	// What a failed transaction leaves to do: nothing when the RPC refused it.
 	fund := func() error {
-		out, err := runCLI(t, config, "grant", "fund", id.String(), "--usdc", "1")
+		out, err := runCLI(t, config, "grant", "fund", id.String(), "--usdc", "1", "--yes")
 		if err == nil || strings.Contains(out, "✔") {
 			t.Errorf("fund: %v\n%s", err, out)
 			return errors.New("")
