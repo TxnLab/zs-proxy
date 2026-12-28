@@ -37,15 +37,16 @@ change; the condensed front page is [`README.md`](./README.md).
 on-chain (unless `zs.allow_staging` is set), speaks an incompatible wire major, or has a signing
 account below the routing floor. `/v1/zs/operators` applies the staging rule only — see below.
 
-For staging that means: a node its operator flagged `staging` on-chain contributes
-nothing to them, so the catalog doesn't advertise a staging node dispatch would then refuse.
-Selection already holds staging nodes out as targets, so without this a model served only by them
-was listed and then answered `400 no_production_operator` — and, more quietly, such a node could set
-the cross-operator minimum context window and lowest "from $X" price for a model nobody could buy.
-A model in that state is now absent from the list and **404s** on `/v1/models/{id}`, matching it.
-Staging nodes remain usable as **relays** either way — a relay forwards bytes and runs no inference
-— so `AllOperators`, which feeds the relay pool, is deliberately left unfiltered and the filter
-lives in the `/v1/zs/operators` handler.
+A **staging** node gets nothing from the proxy while the knob is off: it isn't probed, relayed
+through or routed to. So it can't set the cross-operator minimum context window or the lowest
+"from $X" price for a model nobody could buy, and a model only staging nodes serve is absent from
+the list, **404s** on `/v1/models/{id}`, and answers a request `404 no_operator`, since the proxy
+never learned that anyone serves it. `AllOperators` still lists the whole fleet; the relay pool and
+the `/v1/zs/operators` handler each apply the filter themselves.
+
+On a **spending grant** the model lists are narrower still: `/v1/models`, `/v1/models/{id...}` and
+the models and tools on `/v1/zs/details` hold only what the grant can pay for, by the rule routing
+passes nodes over by (`Client.Catalog`). `/v1/zs/operators` lists the fleet as it does for anyone.
 
 The same rule covers **wire-protocol incompatibility**: a node on a different `wire.ProtoVersion`
 major can never be sealed for — `SelectTargets` refuses it and dispatch answers `400
@@ -65,7 +66,7 @@ so it can't starve the details probes. A never-read balance is eligible, and a f
 last-known value. Every signer is read, never only the likely target, so the reads reveal nothing
 about which node a request will use. `/v1/zs/operators` keeps listing an underfunded node with
 `signer_spendable_microalgos` and `signer_underfunded: true`, so a payer can see why a model left.
-Like staging, it is target-only: the relay pool is unfiltered.
+Unlike staging, it is target-only: an underfunded node still relays.
 
 The discovery rows are **lean by default**. The compact weights-integrity signal — each operator's `weights_digest` / `weights_unverifiable` — rides the bare list; the proxy folds it into a cross-operator **consensus `weights_digest` + `weights_mismatch`** flag on the `/v1/zs/details` aggregate (and passes each operator's value through **verbatim** on `/v1/zs/operators`, so consumers see both the rollup and the raw per-node evidence). The verbose per-model taxonomy (HF-discovered family / size / quant / variant) and integrity detail (`weights_unverifiable_reason` / manifest) ride [`SPEC.md`](https://github.com/TxnLab/zerosignal/blob/main/SPEC.md) §3c's `?expand=coordinates,digest&model={id}` **deep path** — a per-node surface the proxy **forwards verbatim** on drill-in rather than aggregating, so its own `/v1/zs/details` rollup stays lean and the detail reflects the specific node. Advisory only: none of it affects operator selection, price, or settlement.
 
