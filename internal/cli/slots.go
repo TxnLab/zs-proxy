@@ -262,15 +262,13 @@ func runSlotsSet(ctx context.Context, cmd *cobra.Command, f *proxyFlags, want ui
 	// Only prompt when ALGO actually moves. A config-only change (already at
 	// target, or nothing reclaimable) has nothing to consent to.
 	//
-	// confirmYesNo proceeds on a non-TTY, which is deliberate and matches the
-	// rest of the module: `fund` and `withdraw` move ALGO with no prompt at
-	// all, so blocking here would make this the one funding command that can't
-	// be scripted. The prompt exists because `slots <n>` is the only one whose
-	// argument is a bare count rather than an amount — the plan line above is
-	// what turns that count into an ALGO figure before anyone agrees to it.
+	// `fund` and `withdraw` move ALGO with no prompt at all. This one asks
+	// because its argument is a bare count rather than an amount — the plan line
+	// above is what turns that count into an ALGO figure before anyone agrees to
+	// it. A script passes --yes.
 	if d.needsConsent {
-		if !confirmYesNo(cmd, "Continue?", false, assumeYes) {
-			return errors.New("aborted")
+		if err := confirm(cmd, "Continue?", false, assumeYes); err != nil {
+			return err
 		}
 	}
 
