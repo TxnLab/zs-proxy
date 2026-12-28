@@ -209,15 +209,15 @@ zs:
 
   # Staging nodes. Operators can flag a node on-chain as `staging` (held out of
   # production routing) to test it without serving real traffic. By default the
-  # proxy neither routes to a staging node nor ADVERTISES one: a model served
+  # proxy sends a staging node nothing (it isn't probed, relayed through or
+  # routed to) and doesn't ADVERTISE one: a model served
   # only by staging nodes is absent from /v1/models and /v1/models/{id}, does not
   # contribute to the aggregate on /v1/zs/details (so it can't set the advertised
   # context window or "from $X" price), and its node is absent from
   # /v1/zs/operators. Set true (or PROXY_ZS_ALLOW_STAGING=true, or
   # `--allow-staging` on `proxy start`) to route to them and see them — e.g. to
   # validate your own node before flipping it live; each one is then marked
-  # `"staging": true` on /v1/zs/operators. Staging nodes are still used as relays
-  # either way (a relay forwards bytes and runs no inference).
+  # `"staging": true` on /v1/zs/operators.
   # Mirrors the client's Model Routing "allow staging" toggle.
   #allow_staging: false
 

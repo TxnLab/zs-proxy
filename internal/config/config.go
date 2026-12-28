@@ -215,14 +215,13 @@ type ZsConfig struct {
 	// production. A pointer so the SDK can tell unset from false.
 	AllowPrivateOperators *bool `yaml:"allow_private_operators"`
 
-	// AllowStaging includes nodes whose on-chain NodeRecord.staging flag is set
-	// in target selection. By default (false) the proxy drops staging nodes, so
-	// the standard routing path never targets a node an operator brought up only
-	// for testing. Set to true (or PROXY_ZS_ALLOW_STAGING=true, or
-	// `--allow-staging` on `proxy start`) to route to staging nodes — e.g. when
-	// validating your own node before flipping it to production. Feeds
-	// selection.Constraints.AllowStaging, mirroring the client's Model Routing
-	// "allow staging" toggle so both route identically.
+	// AllowStaging admits nodes whose on-chain NodeRecord.staging flag is set. By
+	// default (false) the proxy sends one nothing: it isn't probed, relayed
+	// through or routed to, since an operator brought it up only for testing. Set
+	// to true (or PROXY_ZS_ALLOW_STAGING=true, or `--allow-staging` on `proxy
+	// start`) e.g. to validate your own node before flipping it to production.
+	// Feeds zs.Config.AllowStaging, mirroring the client's Model Routing "allow
+	// staging" toggle so both route identically.
 	AllowStaging bool `yaml:"allow_staging"`
 
 	// SplitEquivalentModels keeps every wire id its own model. By default
