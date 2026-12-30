@@ -179,6 +179,74 @@ func TestLoad_TEEReleaseMatchCanBeTurnedOff(t *testing.T) {
 	}
 }
 
+// Records follow the lists unless the key is set: someone who wrote out a list
+// named the whole set they accept.
+func TestLoad_TEETrustReleaseRecords(t *testing.T) {
+	const custom = "    trusted_node_images: [\"ghcr.io/txnlab/zs-node@sha256:00\"]\n"
+	list := func(key string, values []string) string {
+		return "    " + key + ": [\"" + strings.Join(values, "\", \"") + "\"]\n"
+	}
+	// What someone writes to stay on the releases this build ships.
+	frozenSkeletons := list("trusted_compose_skeletons", attest.TrustedComposeSkeletons())
+	frozenImages := list("trusted_node_images", attest.TrustedNodeImages())
+	for _, tc := range []struct {
+		name, tee string
+		want      bool
+	}{
+		{"default", "", true},
+		{"turned off", "    trust_release_records: false\n", false},
+		{"images replaced", custom, false},
+		{"images emptied", "    trusted_node_images: []\n", false},
+		{"images left blank", "    trusted_node_images:\n", false},
+		{"skeletons replaced", "    trusted_compose_skeletons: [\"aa\"]\n", false},
+		{"both lists written out as shipped", frozenSkeletons + frozenImages, false},
+		{"images written out as shipped", frozenImages, false},
+		{"skeletons written out as shipped", frozenSkeletons, false},
+		{"images replaced, records asked for", custom + "    trust_release_records: true\n", true},
+		{"match off", "    enforce_compose_skeleton: false\n    trust_release_records: true\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			yaml := "algod:\n  network: testnet\nzs:\n  escrow_app_id: 1\n  tee:\n    allow_stub: false\n" + tc.tee
+			if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.Zs.TEE.TrustsReleaseRecords(); got != tc.want {
+				t.Errorf("TrustsReleaseRecords() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoad_TEEUnknownKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, tee string
+		want      []string
+	}{
+		{"none", "    trust_release_records: false\n    verifier: builtin\n", nil},
+		{"a misspelled opt-out", "    trust_release_record: false\n", []string{"trust_release_record"}},
+		{"another case", "    Trusted_Node_Images: []\n    allow_stubs: true\n", []string{"Trusted_Node_Images", "allow_stubs"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("zs:\n  tee:\n"+tc.tee), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadBase(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Zs.TEE.UnknownKeys(); !slices.Equal(got, tc.want) {
+				t.Errorf("UnknownKeys() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The two allowlists default DIFFERENTLY, and the asymmetry is deliberate.
 //
 // The original rule here was "empty must stay empty rather than acquiring a

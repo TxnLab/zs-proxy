@@ -75,6 +75,11 @@ type teeInspect struct {
 	// attested node supplied would be the exact quiet inaccuracy this
 	// command exists to avoid.
 	verifyCarriedChain func(context.Context, []byte, *inject.TEECollateral) error
+
+	// releases is what a release record must show: attest.NodeReleasePolicy in
+	// production. A field because only GitHub Actions can sign a record that
+	// policy accepts.
+	releases attest.ReleasePolicy
 }
 
 func newTeeInspectCmd() *cobra.Command {
@@ -85,7 +90,7 @@ func newTeeInspectCmd() *cobra.Command {
 // teeInspectCmd exposes the flag struct alongside the command so a test can
 // install the quote-chain seam. See teeInspect.verifyQuoteChain.
 func teeInspectCmd() (*cobra.Command, *teeInspect) {
-	f := &teeInspect{}
+	f := &teeInspect{releases: attest.NodeReleasePolicy()}
 	cmd := &cobra.Command{
 		Use:   "inspect [node-base-url]",
 		Short: "Report what a node's measured compose says, and the values to allowlist",
@@ -93,7 +98,9 @@ func teeInspectCmd() (*cobra.Command, *teeInspect) {
 			"app-compose document against the measurement, and reports what the document says —\n" +
 			"including the two values the release allowlists hold: the compose SKELETON digest\n" +
 			"(zs.tee.trusted_compose_skeletons) and the image reference (zs.tee.trusted_node_images).\n" +
-			"Nothing else computes a skeleton digest, so this is how those lists get populated.\n\n" +
+			"Nothing else computes a skeleton digest, so this is how those lists get populated.\n" +
+			"It also checks the node's release record, the signature by which a release those\n" +
+			"lists don't name is accepted.\n\n" +
 			"PASS --chain BEFORE PASTING ANYTHING INTO AN ALLOWLIST. Without it the quote's\n" +
 			"signature is never examined, so the replay is arithmetic over bytes the node chose and\n" +
 			"a hostile node can name its own skeleton digest. It is opt-in because it reaches\n" +
@@ -149,7 +156,7 @@ func (f *teeInspect) run(cmd *cobra.Command, args []string) error {
 
 	var rep teeReport
 	if f.file != "" {
-		rep, err = f.inspectFile(policy)
+		rep, err = f.inspectFile(cfg.Zs.TEE, policy)
 	} else {
 		rep, err = f.inspectNode(cmd.Context(), cfg.Zs.TEE, policy, args[0])
 	}
@@ -225,6 +232,13 @@ type teeReport struct {
 	SkeletonTrusted *bool `json:"skeleton_on_trusted_list,omitempty"`
 	ImageTrusted    *bool `json:"node_image_on_trusted_list,omitempty"`
 
+	// ReleaseRecord is what the node's release record shows and whether this
+	// proxy uses it. AcceptedByRecord is why a node can pass with either verdict
+	// above false.
+	ReleaseRecord    string `json:"release_record,omitempty"`
+	ReleaseRecordTag string `json:"release_record_tag,omitempty"`
+	AcceptedByRecord bool   `json:"accepted_by_release_record,omitempty"`
+
 	PreLaunchBytes  int    `json:"pre_launch_script_bytes"`
 	PreLaunchDigest string `json:"pre_launch_script_sha256,omitempty"`
 	// InitScripts are dstack 0.6's earlier root boot hooks, in the order they
@@ -244,6 +258,7 @@ type teeReport struct {
 	ReleaseMatchEnforced bool         `json:"release_match_enforced"`
 	TrustedSkeletonCount int          `json:"trusted_compose_skeletons_configured"`
 	TrustedImageCount    int          `json:"trusted_node_images_configured"`
+	RecordsTrusted       bool         `json:"release_records_trusted"`
 	Violations           []teeFinding `json:"violations"`
 
 	// PublishedModels is the bundle's app_models, not verified: the aux
@@ -388,10 +403,22 @@ func (r teeReport) writeText(w io.Writer) {
 		// proxy, so printing them bare left the report silent about the only
 		// rule that was going to refuse — while the compose-hash line above
 		// carried a verdict for a rule nothing consults.
-		fmt.Fprintf(w, "  trusted_compose_skeletons:  %s%s\n", r.SkeletonDigest,
-			trustNote(r.SkeletonTrusted, "zs.tee.trusted_compose_skeletons"))
-		fmt.Fprintf(w, "  trusted_node_images:        %s%s\n", r.ImageRef,
-			trustNote(r.ImageTrusted, "zs.tee.trusted_node_images"))
+		skeletonNote := trustNote(r.SkeletonTrusted, "zs.tee.trusted_compose_skeletons")
+		imageNote := trustNote(r.ImageTrusted, "zs.tee.trusted_node_images")
+		if r.AcceptedByRecord {
+			// Neither list refuses this node, so neither may read as if it did.
+			// The skeleton can still be on ours: a release changes its image
+			// far more often than its compose.
+			imageNote = "  [in its release record]"
+			if !*r.SkeletonTrusted {
+				skeletonNote = imageNote
+			}
+		}
+		fmt.Fprintf(w, "  trusted_compose_skeletons:  %s%s\n", r.SkeletonDigest, skeletonNote)
+		fmt.Fprintf(w, "  trusted_node_images:        %s%s\n", r.ImageRef, imageNote)
+	}
+	if r.ReleaseRecord != "" {
+		fmt.Fprintf(w, "  release record:             %s\n", r.ReleaseRecord)
 	}
 
 	if !r.ContentRulesRan {
@@ -444,6 +471,17 @@ func (r teeReport) writeText(w io.Writer) {
 			"the workload is unchecked\n"+
 			"               (populate zs.tee.trusted_compose_skeletons and trusted_node_images,\n"+
 			"                then set zs.tee.enforce_compose_skeleton: true)")
+	case r.RecordsTrusted && r.TrustedImageCount == 0:
+		fmt.Fprintf(w, "policy:        shared ZeroSignal rules; release match ENFORCED "+
+			"(%d skeleton(s), 0 image(s))\n"+
+			"               WARNING: no image is listed, so a node is accepted only by its release record\n",
+			r.TrustedSkeletonCount)
+	case r.RecordsTrusted && r.TrustedSkeletonCount == 0:
+		fmt.Fprintf(w, "policy:        shared ZeroSignal rules; release match ENFORCED "+
+			"(0 skeleton(s), %d image(s))\n"+
+			"               WARNING: no skeleton is listed, so a node on a listed image is refused, and\n"+
+			"               any other is accepted only by its release record\n",
+			r.TrustedImageCount)
 	case r.TrustedSkeletonCount == 0 || r.TrustedImageCount == 0:
 		// The half-configured state is the rollout footgun, and this is the
 		// command an operator runs when every node is being refused — so it
@@ -590,6 +628,7 @@ func (f *teeInspect) inspectNode(ctx context.Context, cfg config.TEEConfig, poli
 		ReleaseMatchEnforced: policy.EnforceComposeSkeleton,
 		TrustedSkeletonCount: len(policy.TrustedComposeSkeletons),
 		TrustedImageCount:    len(policy.TrustedNodeImages),
+		RecordsTrusted:       cfg.TrustsReleaseRecords(),
 		Violations:           []teeFinding{},
 	}
 	if !bundle.GeneratedAt.IsZero() {
@@ -742,7 +781,9 @@ func (f *teeInspect) inspectNode(ctx context.Context, cfg config.TEEConfig, poli
 	rep.ComposeHashGate = "PASS — the published document is the one this quote measured"
 	rep.Verified = chainOK && bootErr == nil
 
-	rep.fillFromDocument(bundle.AppCompose, measurements, policy)
+	rep.fillFromDocument(bundle.AppCompose, measurements, policy, &nodeRecord{
+		raw: bundle.ReleaseRecord, releases: f.releases, trusted: rep.RecordsTrusted,
+	})
 	return rep, nil
 }
 
@@ -881,7 +922,7 @@ func (f *teeInspect) checkChain(ctx context.Context, quote []byte, carried *inje
 // File mode
 // ---------------------------------------------------------------------------
 
-func (f *teeInspect) inspectFile(policy attest.ComposePolicy) (teeReport, error) {
+func (f *teeInspect) inspectFile(cfg config.TEEConfig, policy attest.ComposePolicy) (teeReport, error) {
 	raw, err := os.ReadFile(f.file)
 	if err != nil {
 		return teeReport{}, fmt.Errorf("read %s: %w", f.file, err)
@@ -892,6 +933,7 @@ func (f *teeInspect) inspectFile(policy attest.ComposePolicy) (teeReport, error)
 		ReleaseMatchEnforced: policy.EnforceComposeSkeleton,
 		TrustedSkeletonCount: len(policy.TrustedComposeSkeletons),
 		TrustedImageCount:    len(policy.TrustedNodeImages),
+		RecordsTrusted:       cfg.TrustsReleaseRecords(),
 		Violations:           []teeFinding{},
 	}
 
@@ -911,7 +953,7 @@ func (f *teeInspect) inspectFile(policy attest.ComposePolicy) (teeReport, error)
 		return rep, nil
 	}
 
-	rep.fillFromDocument(doc, selfMeasurement(doc), policy)
+	rep.fillFromDocument(doc, selfMeasurement(doc), policy, nil)
 	return rep, nil
 }
 
@@ -944,9 +986,14 @@ func selfMeasurement(doc string) map[string]string {
 
 // fillFromDocument runs the shared verifier over raw and records what it found.
 // measurements must be the replay's answer on the node path; the file path
-// substitutes the document's own digest and says so.
-func (r *teeReport) fillFromDocument(raw string, measurements map[string]string, policy attest.ComposePolicy) {
-	doc, err := attest.VerifyAppCompose(raw, measurements, policy)
+// substitutes the document's own digest and says so, and has no record.
+func (r *teeReport) fillFromDocument(raw string, measurements map[string]string, policy attest.ComposePolicy, rec *nodeRecord) {
+	judged := policy
+	if rec != nil && rec.trusted {
+		// Why a record was refused is fillReleaseRecord's to report.
+		judged, _ = policy.AdmitRelease(raw, measurements, rec.raw, rec.releases)
+	}
+	doc, err := attest.VerifyAppCompose(raw, measurements, judged)
 	var pe *attest.ComposePolicyError
 	switch {
 	case err == nil, errors.As(err, &pe):
@@ -982,10 +1029,19 @@ func (r *teeReport) fillFromDocument(raw string, measurements map[string]string,
 		if policy.EnforceComposeSkeleton {
 			skelOK := tee.MeasurementTrusted(policy.TrustedComposeSkeletons, r.SkeletonDigest)
 			r.SkeletonTrusted = &skelOK
-			// Images compare VERBATIM and case-sensitively, not as hex
-			// measurements, so MeasurementTrusted is the wrong predicate here.
-			imgOK := slices.Contains(policy.TrustedNodeImages, imageRef)
+			// Images compare case-sensitively, not as hex measurements, so
+			// MeasurementTrusted is the wrong predicate here. The space around
+			// an entry is dropped because attest drops it.
+			imgOK := slices.ContainsFunc(policy.TrustedNodeImages, func(v string) bool {
+				return strings.Trim(v, " \t\n\v\f\r") == imageRef
+			})
 			r.ImageTrusted = &imgOK
+		}
+		switch {
+		case rec != nil:
+			r.fillReleaseRecord(*rec)
+		case r.RecordsTrusted && !*r.ImageTrusted:
+			r.ReleaseRecord = "not checked, because only a node serves one; with one, this proxy may accept this image"
 		}
 	}
 
@@ -1000,6 +1056,54 @@ func (r *teeReport) fillFromDocument(raw string, measurements map[string]string,
 	r.StorageFS = doc.StorageFS
 	lkp := doc.LocalKeyProvide
 	r.LocalKeyProvider = &lkp
+}
+
+// nodeRecord is the release record a node served and how this proxy reads one.
+type nodeRecord struct {
+	raw      string
+	releases attest.ReleasePolicy
+	trusted  bool // zs.tee.trust_release_records
+}
+
+// fillReleaseRecord checks the record even where this proxy has no use for it,
+// since the operator asking is usually asking about every payer. It runs after
+// the violations are filled in, and takes the verdict on a record this proxy
+// uses from them, so the two can't disagree.
+func (r *teeReport) fillReleaseRecord(rec nodeRecord) {
+	if rec.raw == "" {
+		r.ReleaseRecord = "none published"
+		return
+	}
+	unused := ""
+	switch {
+	case !r.ReleaseMatchEnforced:
+		unused = " — not used, because the release match is off"
+	case !rec.trusted:
+		unused = " — not used, because zs.tee.trust_release_records is off"
+	case *r.ImageTrusted:
+		// Its skeleton then has to be on our list too.
+		unused = " — not used, because the image is on zs.tee.trusted_node_images"
+	}
+	release, err := attest.VerifyReleaseRecord(rec.raw, r.ImageRef, rec.releases)
+	if err != nil {
+		r.ReleaseRecord = "REFUSED — " + strings.TrimPrefix(err.Error(), "attest: ") + unused
+		return
+	}
+	r.ReleaseRecordTag = release.Tag
+	r.ReleaseRecord = "signed for zs-node " + release.Tag
+	if !slices.Contains(release.ComposeSkeletons, r.SkeletonDigest) {
+		r.ReleaseRecord += ", which shipped another compose skeleton"
+	}
+	if unused != "" {
+		r.ReleaseRecord += unused
+		return
+	}
+	r.AcceptedByRecord = !slices.ContainsFunc(r.Violations, func(v teeFinding) bool {
+		return v.Code == string(attest.ViolationNodeImage) || v.Code == string(attest.ViolationComposeSkeleton)
+	})
+	if r.AcceptedByRecord {
+		r.ReleaseRecord += " — this proxy accepts the image on it"
+	}
 }
 
 // teeScript names one root boot hook by what a payer checks.

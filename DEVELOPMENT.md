@@ -267,7 +267,9 @@ hold; nothing else computes a compose skeleton digest. It reports rather than ga
 0 for any finding, and only a usage error, an unreadable config, or an unreachable node exits non-zero.
 **Pass `--chain` before pasting anything into an allowlist**: without it the quote's signature is never
 examined, so the replay is arithmetic over bytes the node chose, and the report says `verified: false`.
-Against a node it also prints the bundle's published model list (`app_models`) and whether the quote's
+Against a node it also checks the release record, the signature that lets a payer accept a zs-node
+release its lists don't name, and says whether this proxy uses it (`zs.tee.trust_release_records`).
+It prints the bundle's published model list (`app_models`) and whether the quote's
 model binding is populated. It does not check that binding, which needs the node's on-chain id; the
 list is printed so an operator chasing a model-binding refusal can see what a payer received.
 

@@ -60,8 +60,16 @@ func newConfigPrintEffectiveCmd() *cobra.Command {
 			if src == "" {
 				src = "(none — embedded defaults)"
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "# effective config (file: %s, network: %s)\n%s", src, cfg.NetworkName(), out)
-			return nil
+			fmt.Fprintf(cmd.OutOrStdout(), "# effective config (file: %s, network: %s)\n", src, cfg.NetworkName())
+			if cfg.Zs.TEE.TrustReleaseRecords == nil {
+				// A comment, not a value: this output sets both release lists,
+				// and a copy of it must not ask for more than they name.
+				fmt.Fprintf(cmd.OutOrStdout(), "# zs.tee.trust_release_records is not set, so it is %t here. In a config file that\n"+
+					"# sets either release list, as this output does, it is false unless you add it.\n",
+					cfg.Zs.TEE.TrustsReleaseRecords())
+			}
+			_, err = cmd.OutOrStdout().Write(out)
+			return err
 		},
 	}
 	f.bindCommon(cmd)
