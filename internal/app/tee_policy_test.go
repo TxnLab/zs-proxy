@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -102,10 +104,28 @@ func TestComposePolicyFromTEEConfig_PopulatedListsWithTheFlagOffAreCleared(t *te
 	}
 }
 
-// A typo in either list key yields an empty list, and THAT is the case the
-// written-down flag exists to make loud: enforcement stays on, every node is
-// refused, and an operator gets an immediate symptom instead of a proxy that
-// routes to anything while its config reads as configured.
+// A misspelled key changes nothing, so the shipped lists and release records
+// stay on when the operator meant to narrow them. This is the only sign of it.
+func TestComposePolicyFromTEEConfig_WarnsOfUnknownKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("zs:\n  tee:\n    trust_release_record: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadBase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	ComposePolicyFromTEEConfig(cfg.Zs.TEE, slog.New(slog.NewTextHandler(&buf, nil)))
+	if !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), "trust_release_record]") {
+		t.Errorf("the ignored key was not reported:\n%s", buf.String())
+	}
+}
+
+// An empty list is the case the written-down flag exists to make loud:
+// enforcement stays on, every node is refused, and an operator gets an
+// immediate symptom instead of a proxy that routes to anything while its
+// config reads as configured.
 func TestComposePolicyFromTEEConfig_EnforcingWithEmptyListsRefusesLoudly(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -181,6 +201,54 @@ func TestComposePolicyFromTEEConfig_WarnsWhenOnlyOneListIsPopulated(t *testing.T
 			if warned != tc.wantLog {
 				t.Errorf("half-configured warning = %v, want %v; output: %s",
 					warned, tc.wantLog, buf.String())
+			}
+		})
+	}
+}
+
+// With records trusted, an empty list no longer refuses every node, so neither
+// "every node is refused" notice may be logged. With them off, a proxy whose
+// lists were replaced must say that later releases need the key.
+func TestComposePolicyFromTEEConfig_NoticesFollowReleaseRecords(t *testing.T) {
+	both := config.TEEConfig{
+		EnforceComposeSkeleton:  true,
+		TrustedComposeSkeletons: []string{"aa11"},
+		TrustedNodeImages:       []string{"img"},
+	}
+	with := func(cfg config.TEEConfig, records bool) config.TEEConfig {
+		cfg.TrustReleaseRecords = &records
+		return cfg
+	}
+	noImages, noSkeletons := both, both
+	noImages.TrustedNodeImages = nil
+	noSkeletons.TrustedComposeSkeletons = nil
+	const (
+		onlyByRecord  = "so a node is accepted only by its signed release record"
+		listedRefused = "a node on an image in trusted_node_images is refused"
+		recordsOn     = "release_records=true"
+		needsTheKey   = "set zs.tee.trust_release_records: true"
+	)
+	for _, tc := range []struct {
+		name string
+		cfg  config.TEEConfig
+		want string // the one notice of the four
+	}{
+		{"no lists, records", with(config.TEEConfig{EnforceComposeSkeleton: true}, true), onlyByRecord},
+		{"no images, records", with(noImages, true), onlyByRecord},
+		{"no skeletons, records", with(noSkeletons, true), listedRefused},
+		{"both lists, records", with(both, true), recordsOn},
+		{"both lists replaced", both, needsTheKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			ComposePolicyFromTEEConfig(tc.cfg, slog.New(slog.NewTextHandler(&buf, nil)))
+			for _, notice := range []string{onlyByRecord, listedRefused, recordsOn, needsTheKey} {
+				if got := strings.Contains(buf.String(), notice); got != (notice == tc.want) {
+					t.Errorf("%q logged = %v; output: %s", notice, got, buf.String())
+				}
+			}
+			if strings.Contains(strings.ToLower(buf.String()), "every node is refused") {
+				t.Errorf("said every node is refused; output: %s", buf.String())
 			}
 		})
 	}

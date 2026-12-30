@@ -396,6 +396,22 @@ zs:
     # not the check being idle; it is the check running on the built-in
     # lists.
     #
+    # A RELEASE NEWER THAN THE BUILT-IN LISTS IS ACCEPTED TOO, by the signed
+    # record its node serves. zs-node's release workflow signs one for each
+    # release, a maintainer approves it, and this proxy checks the signature
+    # itself. trust_release_records turns that on or off. It is on by
+    # default and turns off when you set either list below, even to the
+    # shipped values: a list you wrote out is the whole set you accept.
+    #
+    # Set it to true beside your own lists to accept, as well, any release
+    # with a record. That is every zs-node release from v0.46.0 on, including
+    # one you left off the list on purpose. An image that IS on your list
+    # needs its skeleton on the other one: its record is not read.
+    #
+    # The startup log says `release_records=true` or `false`.
+    #
+    # trust_release_records: true
+    #
     # SETTING EITHER LIST REPLACES THE BUILT-IN ONE OUTRIGHT — it does not
     # append. So adding your own node means listing the shipped values too,
     # or every published release stops being routable. Start from the real
@@ -442,19 +458,24 @@ zs:
     # POPULATING THE LISTS DOES NOT TURN THE CHECK ON — enforce_compose_
     # skeleton does, and it is a separate key on purpose (proto/SPEC.md §3e).
     # Deriving enforcement from "are the lists empty" reads as safer and is
-    # not: this file is parsed leniently, so a misspelled key is silently
-    # dropped, and a derived flag would turn that typo into a proxy that
-    # routes to anything while its config looks correct. With the switch
-    # written down, the same typo enforces over an empty list and refuses
-    # every node — which is loud, immediate, and obvious to diagnose.
+    # not: a list left empty by mistake would then turn the check off, and the
+    # proxy would route to anything while its config looks correct. With the
+    # switch written down, the same mistake refuses every node — which is
+    # loud, immediate, and obvious to diagnose.
+    #
+    # A MISSPELLED KEY IS IGNORED, so the shipped values it was meant to
+    # replace stay in use. The proxy WARNs at startup about any key under
+    # zs.tee that it doesn't know.
     #
     # So set all three together. Two states are fail-closed and reported at
     # startup: enforcement on with a list empty refuses every node, and
     # enforcement on with only ONE list populated refuses every node on the
-    # other. The third — lists populated, enforcement off — is the one this
-    # design deliberately leaves reachable, and the proxy WARNs about it,
-    # because a verifier that carries reference data and consults none of it
-    # is a defect rather than a lenient policy.
+    # other (unless trust_release_records is true, which still accepts, by its
+    # record, a node whose image is not on your list). The third — lists
+    # populated, enforcement off — is the one this design deliberately leaves
+    # reachable, and the proxy WARNs about it, because a verifier that carries
+    # reference data and consults none of it is a defect rather than a lenient
+    # policy.
     #
     # When you do write either list, write it in list-item form and never
     # as a `key: []` stub you mean to fill in later: at that moment it is a
@@ -498,7 +519,8 @@ zs:
     # whose skeleton is on the first and image on the second is attested, so
     # the entries widen trust beyond that one node. Replace the shipped values
     # with a fresh copy after each upgrade, since your lists no longer follow
-    # what a release adds, or what it removes.
+    # what a release adds, or what it removes. To keep accepting new zs-node
+    # releases without that, add `trust_release_records: true`.
     #
     # Turning the match off instead (enforce_compose_skeleton: false, with
     # trusted_compose_hashes pinning the node's compose-hash) still lets the

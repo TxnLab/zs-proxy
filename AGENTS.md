@@ -74,12 +74,21 @@ What stays here is the host: the config → `zs.Config` mapping, the spend guard
 `config.defaults()` seeds `zs.tee.trusted_compose_skeletons` / `trusted_node_images` from
 `attest.TrustedComposeSkeletons()` / `attest.TrustedNodeImages()` (`proto/go/attest/releases.go`),
 the same lists an SDK caller gets from `tee.DefaultVerifier` (`zs/tee`). zs-node's release CI appends to
-them there, so a new node release reaches the proxy through a protocol release and a pin bump —
-don't reintroduce a local copy, which would be one more list to fall out of step.
+them there, so don't reintroduce a local copy, which would be one more list to fall out of step.
 
-The values are TEE trust anchors: a wrong or missing one makes payers refuse a node silently,
-with nothing logged operator-side. They are compiled in deliberately — a served list would
-reintroduce the trust root confidential mode exists to remove (SPEC §3e).
+A release the lists don't name is accepted on the signed record its node serves (SPEC §3e "Release
+records"), so a node release needs no pin bump here unless it comes with something a record doesn't
+cover: a new guest image, boot chain, boot script or KMS. `buildTEEVerifier` builds its verifier by
+hand, and one built by hand ignores records unless `Releases` is set: drop that line and every node
+on a release newer than the pin reads as unattested, with only
+`TestBuildTEEVerifier_ReleaseRecords` to say so. `zs.tee.trust_release_records` controls it; read it
+through `TEEConfig.TrustsReleaseRecords`, which defaults it off when the config file sets either
+list, since a list someone wrote out is the whole set they accept. That goes by the key being there,
+not by its value, so lists copied from the shipped ones stay frozen.
+
+The values are TEE trust anchors: a wrong one, or one missing for a node that serves no record, makes
+payers refuse a node silently, with nothing logged operator-side. They are compiled in deliberately —
+a served list would reintroduce the trust root confidential mode exists to remove (SPEC §3e).
 
 ## Where things live
 

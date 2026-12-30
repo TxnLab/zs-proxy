@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"io"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +75,35 @@ func TestBuildTEEVerifier_CarriesTheAllowlists(t *testing.T) {
 	if !slices.Equal(v.ComposePolicy.InitScriptDigests, attest.PhalaInitScriptDigests()) {
 		t.Errorf("InitScriptDigests = %v, want the built-in %v",
 			v.ComposePolicy.InitScriptDigests, attest.PhalaInitScriptDigests())
+	}
+}
+
+// A nil Releases ignores every record, silently: a node on a new release then
+// reads as unattested until this proxy is upgraded.
+func TestBuildTEEVerifier_ReleaseRecords(t *testing.T) {
+	stock := config.TEEConfig{
+		EnforceComposeSkeleton:  true,
+		TrustedComposeSkeletons: attest.TrustedComposeSkeletons(),
+		TrustedNodeImages:       attest.TrustedNodeImages(),
+	}
+	off := stock
+	off.TrustReleaseRecords = new(false)
+	for name, tc := range map[string]struct {
+		cfg  config.TEEConfig
+		want *attest.ReleasePolicy
+	}{
+		"stock":      {stock, new(attest.NodeReleasePolicy())},
+		"turned off": {off, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, ok := buildTEEVerifier(tc.cfg, quietLogger()).(*tee.BundleVerifier)
+			if !ok {
+				t.Fatal("buildTEEVerifier did not return an *BundleVerifier")
+			}
+			if !reflect.DeepEqual(v.Releases, tc.want) {
+				t.Errorf("Releases = %+v, want %+v", v.Releases, tc.want)
+			}
+		})
 	}
 }
 

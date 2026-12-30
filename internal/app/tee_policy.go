@@ -34,6 +34,13 @@ func ComposePolicyFromTEEConfig(cfg config.TEEConfig, log *slog.Logger) attest.C
 	}
 	policy := attest.ZeroSignalComposePolicy()
 
+	if unknown := cfg.UnknownKeys(); len(unknown) > 0 {
+		log.Warn("zs.tee: the config file sets keys this proxy does not know, and they are "+
+			"ignored; the settings they were meant to change keep their defaults, which can "+
+			"trust more than you meant to. Check the spelling against config.example.yaml",
+			slog.Any("keys", unknown))
+	}
+
 	// The references Phala controls rather than us: its API adds the
 	// pre-launch script and the init script when a CVM is deployed or updated,
 	// so their digests move with no version to track, and both rules are
@@ -67,18 +74,15 @@ func ComposePolicyFromTEEConfig(cfg config.TEEConfig, log *slog.Logger) attest.C
 	policy.TrustedComposeSkeletons = cfg.TrustedComposeSkeletons
 	policy.TrustedNodeImages = cfg.TrustedNodeImages
 
-	// ENFORCEMENT IS WRITTEN DOWN, NOT DERIVED — proto/SPEC.md §3e requires
-	// it, and the reason is specific to how this file's config is loaded.
+	// ENFORCEMENT IS WRITTEN DOWN, NOT DERIVED — proto/SPEC.md §3e requires it.
 	//
-	// Deriving it from list emptiness reads as safer than it is. config.Load
-	// runs a plain yaml.Unmarshal with no KnownFields(true), so a misspelled
-	// `trusted_compose_skeleton` is silently dropped; under a derived flag
-	// that is an empty list, no enforcement, and a proxy routing to anything
-	// while its config file reads as configured. The same typo with the flag
-	// written down enforces over an empty list and refuses every node. Both
-	// are operator error and only one is diagnosable, which is the whole of
-	// SPEC's argument: "empty means no constraint" is the shape that makes a
-	// check vanish while looking like the feature working.
+	// Deriving it from list emptiness reads as safer than it is. A list left
+	// empty by mistake would then mean no enforcement, and a proxy routing to
+	// anything while its config file reads as configured. The same mistake
+	// with the flag written down refuses every node. Both are operator error
+	// and only one is diagnosable, which is the whole of SPEC's argument:
+	// "empty means no constraint" is the shape that makes a check vanish while
+	// looking like the feature working.
 	//
 	// This mirrors client/'s ENFORCE_COMPOSE_SKELETON, which is likewise an
 	// explicit constant rather than a length test — so the two consumers now
@@ -141,9 +145,19 @@ func ComposePolicyFromTEEConfig(cfg config.TEEConfig, log *slog.Logger) attest.C
 			"against a published release — a clean attestation verdict then means 'nothing " +
 			"structurally disqualifying', not 'runs software we recognize', and no node counts " +
 			"as TEE-attested, so TEE-required requests find no node")
+	case cfg.TrustsReleaseRecords() && len(policy.TrustedNodeImages) == 0:
+		log.Warn("zs.tee: trusted_node_images is empty, so a node is accepted only by its signed release "+
+			"record — populate both trusted_compose_skeletons and trusted_node_images to accept "+
+			"the releases they name too",
+			slog.Int("skeletons", len(policy.TrustedComposeSkeletons)))
+	case cfg.TrustsReleaseRecords() && len(policy.TrustedComposeSkeletons) == 0:
+		// A record is read only for an image the list doesn't name.
+		log.Warn("zs.tee: trusted_compose_skeletons is empty, so a node on an image in trusted_node_images "+
+			"is refused, and any other is accepted only by its signed release record — populate both",
+			slog.Int("images", len(policy.TrustedNodeImages)))
 	case !populated:
-		// Fail-closed and almost certainly a typo: the flag is the only thing
-		// that can produce this, and it refuses every node on the network.
+		// Fail-closed and almost certainly a mistake: both lists ship filled, so
+		// the file cleared them, and this refuses every node on the network.
 		// Distinguished from the half-populated case below because the remedy
 		// differs — here nothing was pasted at all.
 		log.Warn("zs.tee: enforce_compose_skeleton is true with both release lists empty, so " +
@@ -157,7 +171,15 @@ func ComposePolicyFromTEEConfig(cfg config.TEEConfig, log *slog.Logger) attest.C
 	default:
 		log.Info("zs.tee: the release-compose match is enforced",
 			slog.Int("skeletons", len(policy.TrustedComposeSkeletons)),
-			slog.Int("images", len(policy.TrustedNodeImages)))
+			slog.Int("images", len(policy.TrustedNodeImages)),
+			slog.Bool("release_records", cfg.TrustsReleaseRecords()))
+		if !cfg.TrustsReleaseRecords() {
+			// Replacing a list turns records off, which someone who added one
+			// build to a copy of ours would otherwise meet as later releases
+			// quietly never routing.
+			log.Info("zs.tee: a zs-node release that is not on the release lists is refused, even with " +
+				"a signed release record; set zs.tee.trust_release_records: true to accept it")
+		}
 	}
 	return policy
 }

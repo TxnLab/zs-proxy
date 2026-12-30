@@ -22,6 +22,7 @@ import (
 
 	"github.com/TxnLab/zerosignal/go/algo"
 	"github.com/TxnLab/zerosignal/go/algod"
+	"github.com/TxnLab/zerosignal/go/attest"
 	"github.com/TxnLab/zerosignal/go/escrow"
 	"github.com/TxnLab/zerosignal/go/httpx"
 	"github.com/TxnLab/zerosignal/go/keystore"
@@ -354,13 +355,17 @@ func buildTEEVerifier(cfg config.TEEConfig, log *slog.Logger) tee.Verifier {
 				"compose-hash would verify the evidence, but with the release match off no node " +
 				"counts as attested, so TEE-required requests still find no node")
 		}
-		return &tee.BundleVerifier{
+		v := &tee.BundleVerifier{
 			AllowStub:            cfg.AllowStub,
 			TrustedComposeHashes: cfg.TrustedComposeHashes,
 			TrustedOSImages:      cfg.TrustedOSImages,
 			ComposePolicy:        ComposePolicyFromTEEConfig(cfg, log),
 			Log:                  log,
 		}
+		if cfg.TrustsReleaseRecords() {
+			v.Releases = new(attest.NodeReleasePolicy())
+		}
+		return v
 	default:
 		log.Warn("zs.tee.verifier is not recognized — TEE verification disabled",
 			slog.String("verifier", cfg.Verifier))

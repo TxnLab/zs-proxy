@@ -7,7 +7,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -479,13 +482,12 @@ type TEEConfig struct {
 	// "empty means no constraint" is the shape that makes a check vanish
 	// while looking like the feature working.
 	//
-	// The concrete failure that shape permits, in this file specifically:
-	// Load uses a plain yaml.Unmarshal with no KnownFields(true), so a
-	// misspelled `trusted_compose_skeleton` is silently discarded. Under a
-	// derived flag that yields an empty list, no enforcement, and a proxy
-	// that routes to anything while its config reads as configured. With
-	// the flag written down the same typo enforces over an empty list and
-	// refuses every node — loud, immediate, and trivially diagnosed.
+	// The concrete failure that shape permits: a list left empty, as by a
+	// `trusted_node_images:` stub nobody filled in, would turn the match off,
+	// and the proxy would route to anything while its config reads as
+	// configured. With the flag written down the same file enforces over an
+	// empty list and refuses every node — loud, immediate, and trivially
+	// diagnosed.
 	//
 	// So the two error directions are not symmetric, and this picks the
 	// one that fails closed. The cost is that `true` with both lists empty
@@ -498,6 +500,72 @@ type TEEConfig struct {
 	// appearing configured. Startup surfaces it rather than treating it as
 	// a lenient policy.
 	EnforceComposeSkeleton bool `yaml:"enforce_compose_skeleton"`
+
+	// TrustReleaseRecords accepts a zs-node release the two lists above don't
+	// name, when the node serves the record zs-node's release workflow signed
+	// for it (proto/SPEC.md §3e "Release records"). It is what lets a new
+	// release route without a new zs-proxy.
+	//
+	// Nil means yes, unless either list was written out: that list is then the
+	// whole set they accept, and records would add other releases to it. Read it
+	// through TrustsReleaseRecords. The answer is not written back here, because
+	// a config copied from `config print-effective` would then ask for records
+	// beside whatever lists its reader goes on to narrow.
+	TrustReleaseRecords *bool `yaml:"trust_release_records,omitempty"`
+
+	// releaseListsSet is whether the config file holds either release list, and
+	// unknownKeys are the names under zs.tee that nothing reads. See noteKeys.
+	releaseListsSet bool
+	unknownKeys     []string
+}
+
+// UnknownKeys are the names the config file sets under zs.tee that nothing
+// reads. The file is parsed leniently and every key here has a default, so a
+// misspelled one leaves this proxy trusting what its operator meant to refuse.
+func (c TEEConfig) UnknownKeys() []string { return c.unknownKeys }
+
+// TrustsReleaseRecords reports whether a node's release record can stand in for
+// the release lists. Never with the release match off, which is all a record
+// adds to.
+func (c TEEConfig) TrustsReleaseRecords() bool {
+	switch {
+	case !c.EnforceComposeSkeleton:
+		return false
+	case c.TrustReleaseRecords != nil:
+		return *c.TrustReleaseRecords
+	default:
+		// Both tests are needed. A file can hold lists equal to ours, written
+		// out to freeze them, and a config built in code has no file.
+		return !c.releaseListsSet &&
+			slices.Equal(c.TrustedComposeSkeletons, attest.TrustedComposeSkeletons()) &&
+			slices.Equal(c.TrustedNodeImages, attest.TrustedNodeImages())
+	}
+}
+
+// noteKeys records what only the file can show: which keys it holds under
+// zs.tee, whatever their values.
+func (c *TEEConfig) noteKeys(doc *yaml.Node) {
+	var file struct {
+		Zs struct {
+			TEE map[string]yaml.Node `yaml:"tee"`
+		} `yaml:"zs"`
+	}
+	// An error is one that reading the file into a Config reports.
+	_ = doc.Decode(&file)
+	known := map[string]bool{}
+	for f := range reflect.TypeFor[TEEConfig]().Fields() {
+		if name, _, _ := strings.Cut(f.Tag.Get("yaml"), ","); name != "" {
+			known[name] = true
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(file.Zs.TEE)) {
+		if !known[key] {
+			c.unknownKeys = append(c.unknownKeys, key)
+		}
+	}
+	_, skeletons := file.Zs.TEE["trusted_compose_skeletons"]
+	_, images := file.Zs.TEE["trusted_node_images"]
+	c.releaseListsSet = skeletons || images
 }
 
 // defaultTrustedOSImages are the PRODUCTION dstack guest images, seeded so an
@@ -636,6 +704,7 @@ func LoadBase(path string) (*Config, error) {
 			if err := yaml.Unmarshal(data, cfg); err != nil {
 				return nil, fmt.Errorf("parse %s: %w", path, err)
 			}
+			cfg.Zs.TEE.noteKeys(&doc)
 		case os.IsNotExist(err):
 			// tolerated — all required values may come from env or
 			// embedded network presets applied by the caller.
